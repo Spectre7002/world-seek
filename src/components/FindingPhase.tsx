@@ -12,6 +12,7 @@ import SpellBar from "./SpellBar";
 import { useLanguage } from "@/lib/language";
 import { useDialog } from "@/lib/useDialog";
 import { totalSpells, type SpellId } from "@/shared/spells";
+import { buildRoulette } from "@/shared/caseRoulette";
 
 interface Props {
   state: PublicState;
@@ -32,27 +33,6 @@ interface Props {
 
 const PREVIEW_THROTTLE_MS = 100;
 const TENTATIVE_OPACITY = 0.4;
-
-const ROULETTE_POOL = [
-  { name: { ru: "Континент", en: "Continent" }, color: "#4b69ff" },
-  { name: { ru: "Полушарие", en: "Hemisphere" }, color: "#4b69ff" },
-  { name: { ru: "Круг 2500 км", en: "2500km Circle" }, color: "#4b69ff" },
-  { name: { ru: "Зона Широты (10°)", en: "Latitude Zone (10°)" }, color: "#8847ff" },
-  { name: { ru: "Зона Долготы (15°)", en: "Longitude Zone (15°)" }, color: "#8847ff" },
-  { name: { ru: "Круг 1500 км", en: "1500km Circle" }, color: "#8847ff" },
-  { name: { ru: "Круг 750 км", en: "750km Circle" }, color: "#d32ce6" },
-  { name: { ru: "Точная Широта", en: "Exact Latitude" }, color: "#d32ce6" },
-  { name: { ru: "Точная Долгота", en: "Exact Longitude" }, color: "#d32ce6" },
-  { name: { ru: "Круг 250 км", en: "250km Circle" }, color: "#eb4b4b" },
-  { name: { ru: "OMEN", en: "OMEN" }, color: "#8847ff" },
-  { name: { ru: "COMPASS", en: "COMPASS" }, color: "#8847ff" },
-  { name: { ru: "ARROW", en: "ARROW" }, color: "#d32ce6" },
-  { name: { ru: "SCRY", en: "SCRY" }, color: "#d32ce6" },
-  { name: { ru: "ECHO", en: "ECHO" }, color: "#d32ce6" },
-  { name: { ru: "HEATMAP", en: "HEATMAP" }, color: "#d32ce6" },
-  { name: { ru: "FREEZE", en: "FREEZE" }, color: "#eb4b4b" },
-  { name: { ru: "REROLL", en: "REROLL" }, color: "#ffd700" },
-];
 
 function PlayerBar({ player, state, side }: { player: PublicPlayer; state: PublicState; side: "left" | "right" }) {
   const { t } = useLanguage();
@@ -304,18 +284,10 @@ function WatchView({
     return () => window.clearTimeout(timer);
   }, [state.liveCase]);
 
-  const watchedRouletteItems = useMemo(() => {
-    if (!state.liveCase) return [];
-    return Array.from({ length: 60 }, (_, index) => ({
-      name: index === 45
-        ? state.liveCase!.hint.itemName
-        : ROULETTE_POOL[index % ROULETTE_POOL.length].name,
-      color: index === 45
-        ? state.liveCase!.hint.tierColor
-        : ROULETTE_POOL[index % ROULETTE_POOL.length].color,
-      isWinner: index === 45,
-    }));
-  }, [state.liveCase]);
+  const watchedRoulette = useMemo(
+    () => (state.liveCase ? buildRoulette(state.liveCase.hint) : null),
+    [state.liveCase],
+  );
 
   return (
     <div className="full-bleed">
@@ -352,11 +324,11 @@ function WatchView({
                   className="roulette-strip"
                   style={{
                     animationDuration: "5s",
-                    ["--roulette-stop-index" as string]: 45,
-                    ["--roulette-stop-offset" as string]: "0px",
+                    ["--roulette-stop-index" as string]: watchedRoulette?.winnerIndex ?? 45,
+                    ["--roulette-stop-offset" as string]: `${watchedRoulette?.stopOffset ?? 0}px`,
                   }}
                 >
-                  {watchedRouletteItems.map((item, index) => (
+                  {(watchedRoulette?.items ?? []).map((item, index) => (
                     <div
                       key={index}
                       className={`roulette-card${item.isWinner ? " winner" : ""}`}
@@ -497,23 +469,10 @@ export default function FindingPhase(props: Props) {
       // broadcast carries the new count, so nothing to do here.
       if (res.hint.spellTarget) setLootedSpellTarget(res.hint.spellTarget);
 
-      const fakes: any[] = Array.from({ length: 60 }).map(() => {
-        const item = ROULETTE_POOL[Math.floor(Math.random() * ROULETTE_POOL.length)];
-        return { name: item.name, color: item.color };
-      });
-
-      const winnerIndex = 35 + Math.floor(Math.random() * 16);
-      const stopOffset = Math.round(Math.random() * 140 - 70);
-      fakes[winnerIndex] = {
-        name: res.hint.itemName || { ru: res.hint.tierName.ru, en: res.hint.tierName.en },
-        color: res.hint.tierColor,
-        isWinner: true,
-        realHint: res.hint
-      };
-
-      setRouletteItems(fakes);
-      setRouletteWinnerIndex(winnerIndex);
-      setRouletteStopOffset(stopOffset);
+      const roulette = buildRoulette(res.hint);
+      setRouletteItems(roulette.items);
+      setRouletteWinnerIndex(roulette.winnerIndex);
+      setRouletteStopOffset(roulette.stopOffset);
       setRouletteActive(true);
 
       setTimeout(() => {
@@ -872,7 +831,7 @@ export default function FindingPhase(props: Props) {
           <div className="overlay-top overlay-top--emoji">
             {!state.serverPickedLocation && state.currentTarget && <span className="emoji-inline"><img className="emoji-img" src={emojiUrl(state.currentTarget.emoji)} alt="" /></span>}
             <span>{state.serverPickedLocation ? <>{t("Where in the world is this?")} 🌍 ({roundLabel})</> : <>{t("Where is")} <strong>{state.currentTarget?.name}</strong> {t("hiding?")}</>}</span>
-            {state.settings.movementMode === "NMPZ" && (
+            {state.yourMovementMode === "NMPZ" && (
               <span className="nmpz-badge" role="status">
                 🔒 NMPZ
               </span>
@@ -883,7 +842,7 @@ export default function FindingPhase(props: Props) {
             panoId={state.currentTarget?.panoId}
             onView={state.serverPickedLocation ? undefined : onView}
             // NMPZ: the server records the rule, the panorama enforces it.
-            movementMode={state.settings.movementMode}
+            movementMode={state.yourMovementMode}
           />
         </div>
 
@@ -928,7 +887,8 @@ export default function FindingPhase(props: Props) {
                 onChange={(p) => { setGuess(p); sendPreview(p); }}
                 onDrag={sendPreview}
                 markerIcon={state.youEmoji}
-                restriction={state.mapBounds}
+                // No `restriction`: the guess map must always show the whole
+                // world, never be locked to (or zoomed into) the round's region.
                 resetViewKey={state.roundKey}
                 caseHint={caseHint}
                 markers={liveMarkers}

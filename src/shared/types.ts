@@ -33,7 +33,9 @@ export interface Settings {
   caseTiers: CaseTierKey[];
   gameMode: "classic" | "hp";
   /**
-   * Movement rule for the finding phase.
+   * Default movement rule for the finding phase, applied to every player who
+   * joins. The host can override it per player in the lobby; the resulting
+   * value lives on `Player.movementMode`.
    *
    *   "free"    — walk and look around (the default).
    *   "no-move" — NMPZ: the panorama is locked to the spawn point. The player
@@ -321,6 +323,8 @@ export interface Player {
   lastCaseItem: string | null;
   /** ms timestamp until which a Freeze spell blocks this player's guess. */
   frozenUntil: number | null;
+  /** This player's movement rule in the finding phase (host-configurable). */
+  movementMode: MovementMode;
 }
 
 export interface Room {
@@ -393,6 +397,8 @@ export interface PublicPlayer {
   guessMultiplier: number;
   /** ms timestamp until which a Freeze spell blocks this player's guess. */
   frozenUntil: number | null;
+  /** This player's movement rule in the finding phase. */
+  movementMode: MovementMode;
 }
 
 export interface CurrentTarget {
@@ -497,6 +503,8 @@ export interface PublicState {
   casePityMax: number;
   /** ms timestamp until which the viewer is frozen and cannot lock a guess. */
   youFrozenUntil: number | null;
+  /** The viewer's own movement rule, so the panorama only locks them. */
+  yourMovementMode: MovementMode;
   /**
    * Coordinates the viewer's spells may be cast against. Only sent when the
    * viewer actually owns a spell, so it is not a free hint for everyone.

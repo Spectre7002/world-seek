@@ -87,6 +87,8 @@ export default function StreetView(props: Props) {
   const lockedPanoRef = useRef<string | null>(null);
   // The camera the player is pinned to in the strict variant.
   const lockedPovRef = useRef<{ heading: number; pitch: number } | null>(null);
+  // The pano whose NMPZ spawn camera was already turned to face along the road.
+  const roadAlignedPanoRef = useRef<string | null>(null);
 
   const wrapRef = useRef<HTMLDivElement>(null);
   const ref = useRef<HTMLDivElement>(null);
@@ -245,6 +247,39 @@ export default function StreetView(props: Props) {
   });
 
   /**
+   * Strict NMPZ freezes the camera, so the initial direction is the only view
+   * the player ever gets. Google's default POV points north, which often faces
+   * a wall or an empty field. The links point at neighbouring panoramas, so a
+   * link heading is by definition along the road: use the first one to spawn
+   * facing the street instead of north. The spawn view is also zoomed fully
+   * out, because NMPZ gives the player no zoom controls.
+   */
+  function applyNmpzView(pano: google.maps.StreetViewPanorama): void {
+    if (movementModeRef.current !== "NMPZ") return;
+    const id = pano.getPano();
+    if (!id) return;
+    pano.setZoom(0);
+    if (roadAlignedPanoRef.current === id) return;
+    const links = pano.getLinks() || [];
+    let heading: number | null = null;
+    for (let i = 0; i < links.length; i++) {
+      const link = links[i];
+      const h = link ? link.heading : null;
+      if (typeof h === "number" && Number.isFinite(h)) {
+        heading = h;
+        break;
+      }
+    }
+    // No links (a photosphere or a dead end): keep the default POV.
+    if (heading === null) return;
+    roadAlignedPanoRef.current = id;
+    const pov = pano.getPov();
+    const next = { heading: heading, pitch: pov ? pov.pitch : 0 };
+    lockedPovRef.current = next;
+    pano.setPov(next);
+  }
+
+  /**
    * Wires the panorama listeners and returns a detach function.
    *
    * Kept separate from creation so React StrictMode's mount → unmount → mount
@@ -318,6 +353,7 @@ export default function StreetView(props: Props) {
         lastPanoRef.current = id;
         onPanoChanged.current(id);
         applyFollowCamera();
+        applyNmpzView(pano);
         emitView(pano);
       }
     });
@@ -325,6 +361,7 @@ export default function StreetView(props: Props) {
     pano.addListener("status_changed", function () {
       if (pano.getStatus() === google.maps.StreetViewStatus.OK) {
         applyFollowCamera();
+        applyNmpzView(pano);
         emitView(pano);
       }
     });
@@ -338,6 +375,8 @@ export default function StreetView(props: Props) {
       linksRef.current = links;
       const currentPano = pano.getPano();
       if (currentPano) linksByPanoRef.current.set(currentPano, links);
+      // NMPZ: face along the road and zoom fully out before locking the camera.
+      applyNmpzView(pano);
       prefetchNextPano(prefetchPano, links, pano.getPov().heading);
     });
 
@@ -452,9 +491,12 @@ export default function StreetView(props: Props) {
         lockedPanoRef.current = pinned;
         const pov = pano.getPov();
         lockedPovRef.current = noPan && pov ? { heading: pov.heading, pitch: pov.pitch } : null;
+        // The panorama may already have its links when the lock arms.
+        if (noPan) applyNmpzView(pano);
       } else {
         lockedPanoRef.current = null;
         lockedPovRef.current = null;
+        roadAlignedPanoRef.current = null;
       }
     },
     [ready, noMove, noPan, interactive, panoId],

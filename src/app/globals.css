@@ -2316,10 +2316,10 @@ button.stepper-btn {
     animation: none;
     opacity: 1;
   }
-  /* Stop the roulette, HP multiplier pulse, and the red timer/edge flashes.
-     Each keeps its final/resting state so the information is not lost. */
-  .roulette-strip,
-  .roulette-card.winner,
+  /* Stop the HP multiplier pulse and the red timer/edge flashes. Each keeps
+     its final/resting state so the information is not lost.
+     The case roulette is intentionally excluded: the spin is the reveal itself,
+     and disabling it hid the animation entirely. */
   .hp-battle-mult.is-pulsing,
   .timer-badge.warning,
   .time-critical-flash {

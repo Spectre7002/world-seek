@@ -74,6 +74,7 @@ import {
   latLngSchema,
   leaderboardPayloadSchema,
   liveViewSchema,
+  movementPayloadSchema,
   reactionPayloadSchema,
   reconnectPayloadSchema,
   settingsPayloadSchema,
@@ -432,9 +433,41 @@ export function registerHandlers(io: Server): void {
           }
 
           Object.assign(s.room.settings, clean);
+          // The room-wide movement setting is a bulk default: changing it in
+          // the lobby applies to every seat. The host can still override one
+          // player afterwards with `game:movement`.
+          if (clean.movementMode) {
+            for (let i = 0; i < s.room.players.length; i++) {
+              s.room.players[i].movementMode = clean.movementMode;
+            }
+          }
           saveRoom(s.room);
           broadcastState(io, s.room);
         }
+        reply(cb, { ok: true });
+      },
+    );
+
+    // Per-player movement rule. Host-only, lobby-only. The room-wide setting
+    // above writes the same field on every seat, so a single path enforces it.
+    socket.on(
+      "game:movement",
+      function (
+        payload: { playerId?: string; movementMode?: string },
+        cb?: AckFn,
+      ) {
+        const parsed = parsePayload(movementPayloadSchema, payload);
+        if (!parsed) return reply(cb, { ok: false, reason: "rejected" });
+        const s = seat(socket);
+        if (!s) return reply(cb, { ok: false, reason: "not_seated" });
+        if (!isGameMaster(s.room, s.playerId) || s.room.phase !== "lobby") {
+          return reply(cb, { ok: false, reason: "rejected" });
+        }
+        const target = findPlayer(s.room, parsed.playerId);
+        if (!target) return reply(cb, { ok: false, reason: "rejected" });
+        target.movementMode = parsed.movementMode;
+        saveRoom(s.room);
+        broadcastState(io, s.room);
         reply(cb, { ok: true });
       },
     );

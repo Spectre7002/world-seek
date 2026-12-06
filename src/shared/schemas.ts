@@ -54,6 +54,11 @@ export const settingsPayloadSchema = z.object({
   settings: z.unknown().optional(),
 });
 
+export const movementPayloadSchema = z.object({
+  playerId: z.string().max(64),
+  movementMode: z.enum(["free", "no-move", "NMPZ"]),
+});
+
 export const chatPayloadSchema = z.object({
   text: z.string().max(500),
 });

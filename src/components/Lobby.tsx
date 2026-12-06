@@ -19,6 +19,7 @@ interface Props {
   state: PublicState;
   onStart: () => void;
   onUpdateSettings?: (settings: Partial<Settings>) => void;
+  onUpdatePlayerMovement?: (playerId: string, movementMode: MovementMode) => void;
   speakingIds?: Set<string>;
 }
 
@@ -259,7 +260,12 @@ export default function Lobby(props: Props) {
                 {seatedCount}/10 {t("participants")}
               </span>
             </div>
-            <PlayerList players={state.players} speakingIds={speakingIds} />
+            <PlayerList
+              players={state.players}
+              speakingIds={speakingIds}
+              movementEditable={isGM}
+              onChangeMovement={props.onUpdatePlayerMovement}
+            />
           </div>
 
           <div className="lobby-settings-grid">

@@ -11,6 +11,7 @@ import type {
   LiveUpdate,
   LiveView,
   LiveCase,
+  MovementMode,
   PeekAck,
   PublicState,
   ReconnectAck,
@@ -373,6 +374,13 @@ export function useGame(code: string) {
     [dispatch],
   );
 
+  const updatePlayerMovement = useCallback(function (
+    playerId: string,
+    movementMode: MovementMode,
+  ) {
+    dispatch("game:movement", { playerId: playerId, movementMode: movementMode });
+  }, [dispatch]);
+
   const openCase = useCallback(function (): Promise<{ ok: boolean; hint?: any }> {
     return emitAction<{ ok: boolean; hint?: any }>("case:open");
   }, []);
@@ -402,6 +410,7 @@ export function useGame(code: string) {
     leave: leave,
     close: close,
     updateSettings: updateSettings,
+    updatePlayerMovement: updatePlayerMovement,
     openCase: openCase,
   };
 }

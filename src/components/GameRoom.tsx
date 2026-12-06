@@ -80,6 +80,7 @@ export default function GameRoom(props: { code: string }) {
             state={s}
             onStart={game.start}
             onUpdateSettings={game.updateSettings}
+            onUpdatePlayerMovement={game.updatePlayerMovement}
             speakingIds={voice.speakingIds}
           />
         );

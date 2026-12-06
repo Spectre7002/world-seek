@@ -120,6 +120,7 @@ test("confirmed logic bugs", async (t) => {
     nextRound,
     recordGuess,
     recordHide,
+    recordLivePin,
     recordSoloGuess,
     refreshDeadline,
     returnToLobby,
@@ -259,12 +260,13 @@ test("confirmed logic bugs", async (t) => {
     startGame(created.room);
 
     const viewer = created.room.players[0];
+    const opponent = created.room.players[1];
     // A confirmed guess makes the player a watcher even though HP has no target.
     recordSoloGuess(created.room, viewer.id, { lat: 0, lng: 0 });
     created.room.liveCase = {
-      playerId: viewer.id,
-      name: viewer.name,
-      emoji: viewer.emoji,
+      playerId: opponent.id,
+      name: opponent.name,
+      emoji: opponent.emoji,
       hint: {
         itemKey: "continent",
         tierKey: "MIL_SPEC",
@@ -279,7 +281,27 @@ test("confirmed logic bugs", async (t) => {
     const state = projectFor(created.room, viewer.id);
     // projectFor only sends liveCase during `finding`; the guess above does not
     // end an HP round on its own, so we are still finding.
-    assert.equal(state.liveCase?.playerId, viewer.id);
+    assert.equal(state.liveCase?.playerId, opponent.id);
+
+    // The opener must never get their own case replayed after becoming a watcher.
+    created.room.liveCase.playerId = viewer.id;
+    assert.equal(projectFor(created.room, viewer.id).liveCase, null);
+  });
+
+  await t.test("bug 8: a placed pin is scored when the clock expires", () => {
+    const room = classicRoom();
+    const targetId = currentTargetId(room);
+    assert.ok(targetId);
+    const hunter = room.players.find((p) => p.id !== targetId);
+    assert.ok(hunter);
+
+    // The player placed the marker but never pressed "confirm".
+    assert.equal(recordLivePin(room, hunter.id, { lat: 42, lng: 42 }), true);
+    room.deadlineAt = Date.now() - 1;
+
+    assert.equal(tickPhase(room, Date.now()), true);
+    assert.equal(room.phase, "results");
+    assert.ok(hunter.guesses[targetId], "the unconfirmed pin must become the guess");
   });
 
   await t.test("bug 7: whole-game counters survive the per-cycle guess reset", () => {
@@ -378,6 +400,47 @@ test("data and config", async (t) => {
     assert.equal(sanitizeSettings({ movementMode: "teleport" }).movementMode, undefined);
     assert.equal(sanitizeSettings({ movementMode: 42 }).movementMode, undefined);
     assert.deepEqual(MOVEMENT_MODES, ["free", "no-move", "NMPZ"]);
+  });
+
+  await t.test("movement mode is inherited per seat and projected per viewer", async () => {
+    const { addPlayer, createRoom } = await import("../src/server-logic/transitions");
+    const { projectFor } = await import("../src/server-logic/projection");
+    const created = createRoom("Host", { movementMode: "no-move" });
+    assert.equal(created.player.movementMode, "no-move");
+    const guest = addPlayer(created.room, "Guest", "fox");
+    if (!guest.ok) throw new Error("join failed");
+    assert.equal(guest.player.movementMode, "no-move", "a join inherits the room default");
+
+    // The host can override one seat without touching the others.
+    guest.player.movementMode = "NMPZ";
+    assert.equal(projectFor(created.room, created.player.id).yourMovementMode, "no-move");
+    assert.equal(projectFor(created.room, guest.player.id).yourMovementMode, "NMPZ");
+    const guestPublic = projectFor(created.room, created.player.id).players.find(
+      (p) => p.id === guest.player.id,
+    );
+    assert.equal(guestPublic?.movementMode, "NMPZ");
+  });
+
+  await t.test("the case roulette is identical for opener and watcher", async () => {
+    const { buildRoulette } = await import("../src/shared/caseRoulette");
+    const hint = {
+      itemKey: "exact",
+      tierKey: "COVERT",
+      tierName: { ru: "Скрытый", en: "Covert" },
+      tierColor: "#eb4b4b",
+      itemName: { ru: "Точка", en: "Exact" },
+      hintTitle: { ru: "Точка", en: "Exact" },
+      hintValue: { ru: "1 км", en: "1 km" },
+    };
+    // Both clients derive the reel from the same hint, so it must be stable.
+    const opener = buildRoulette(hint);
+    const watcher = buildRoulette(hint);
+    assert.deepEqual(opener, watcher);
+    assert.equal(opener.items.length, 60);
+    assert.equal(opener.items[opener.winnerIndex].isWinner, true);
+    assert.equal(opener.items[opener.winnerIndex].name.en, "Exact");
+    // A different result produces a different surrounding reel.
+    assert.notDeepEqual(buildRoulette({ ...hint, itemKey: "circle" }).items, opener.items);
   });
 
   await t.test("a room code never overwrites a live room", async () => {

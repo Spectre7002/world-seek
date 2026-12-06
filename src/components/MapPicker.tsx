@@ -870,9 +870,11 @@ export default function MapPicker({
         caseShapesRef.current.push(exactMarker);
       }
 
-      // 4. Если в caseHint передан готовый GeoJSON полигон
+      // 4. Если в caseHint передан готовый GeoJSON полигон.
+      // Only draw the shape; never zoom/pan the map. A case hint must not resize
+      // or lock the player's view — the map always stays at its full extent.
       if (caseHint.geoJson) {
-        const addedFeatures = map.data.addGeoJson(caseHint.geoJson);
+        map.data.addGeoJson(caseHint.geoJson);
         map.data.setStyle({
           fillColor: themeColor,
           fillOpacity: 0.25,
@@ -881,15 +883,6 @@ export default function MapPicker({
           strokeWeight: 2,
           clickable: false,
         });
-        const bounds = new google.maps.LatLngBounds();
-        addedFeatures.forEach((feat) => {
-          feat.getGeometry()?.forEachLatLng((latLng) => {
-            bounds.extend(latLng);
-          });
-        });
-        if (!bounds.isEmpty()) {
-          map.fitBounds(bounds, 50);
-        }
       }
 
       // 5. Подсветка страны из /data/countries.json по ISO коду, названию или координатам (Point-in-Polygon)
@@ -928,7 +921,9 @@ export default function MapPicker({
               features: matchingFeatures,
             };
 
-            const addedFeatures = mapRef.current.data.addGeoJson(featureCollection);
+            // Draw the outline only. No fitBounds: highlighting a country must
+            // not zoom or lock the map to that region.
+            mapRef.current.data.addGeoJson(featureCollection);
 
             mapRef.current.data.setStyle({
               fillColor: themeColor,
@@ -938,17 +933,6 @@ export default function MapPicker({
               strokeWeight: 2,
               clickable: false,
             });
-
-            const bounds = new google.maps.LatLngBounds();
-            addedFeatures.forEach((feat) => {
-              feat.getGeometry()?.forEachLatLng((latLng) => {
-                bounds.extend(latLng);
-              });
-            });
-
-            if (!bounds.isEmpty()) {
-              mapRef.current.fitBounds(bounds, 50);
-            }
           }
         });
       }
@@ -986,7 +970,9 @@ export default function MapPicker({
               features: matchingFeatures,
             };
 
-            const addedFeatures = mapRef.current.data.addGeoJson(featureCollection);
+            // Draw the outline only. No fitBounds: highlighting a continent must
+            // not zoom or lock the map to that region.
+            mapRef.current.data.addGeoJson(featureCollection);
 
             mapRef.current.data.setStyle({
               fillColor: themeColor,
@@ -996,17 +982,6 @@ export default function MapPicker({
               strokeWeight: 2,
               clickable: false,
             });
-
-            const bounds = new google.maps.LatLngBounds();
-            addedFeatures.forEach((feat) => {
-              feat.getGeometry()?.forEachLatLng((latLng) => {
-                bounds.extend(latLng);
-              });
-            });
-
-            if (!bounds.isEmpty()) {
-              mapRef.current.fitBounds(bounds, 40);
-            }
           }
         });
       }

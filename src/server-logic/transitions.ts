@@ -103,6 +103,8 @@ export function createRoom(
     seedCursor: 0,
     kickVotes: {},
   };
+  // The room-wide setting is the default each seat starts from.
+  player.movementMode = room.settings.movementMode;
   return { room: room, player: player };
 }
 
@@ -140,6 +142,7 @@ function newPlayer(
     casePity: 0,
     lastCaseItem: null,
     frozenUntil: null,
+    movementMode: "free",
     roundsScored: 0,
     bestDistanceKm: null,
     perfectGuesses: 0,
@@ -230,6 +233,7 @@ export function addPlayer(
 
   const player = newPlayer(trimmed, false, resolved, playerKey);
   player.spectator = spectator;
+  player.movementMode = room.settings.movementMode;
   room.players.push(player);
   systemMessage(
     room,
@@ -1164,6 +1168,29 @@ export function nextSoloRound(room: Room): boolean {
 }
 
 /**
+ * Turn the pending live pins into real guesses when the clock runs out. The
+ * player already placed the marker; making them press "confirm" is a UI step,
+ * not a game rule, and the server tick can fire before the client's expiry
+ * submit reaches it. Called only from the finding-phase expiry path.
+ */
+function confirmLivePins(room: Room): void {
+  if (room.phase !== "finding") return;
+  const connected = connectedPlayers(room);
+  const serverPicked = isServerPicked(room);
+  const targetId = serverPicked ? null : currentTargetId(room);
+  for (let i = 0; i < connected.length; i++) {
+    const player = connected[i];
+    const pin = player.livePin;
+    if (!pin) continue;
+    if (serverPicked) {
+      recordSoloGuess(room, player.id, pin);
+    } else if (targetId && pin.targetId === targetId) {
+      recordGuess(room, player.id, pin);
+    }
+  }
+}
+
+/**
  * Server-side phase clock. Called on an interval by the server; advances a
  * phase whose deadline has passed so an idle or disconnected player can never
  * stall the room. Returns true when the room changed and needs a broadcast.
@@ -1195,6 +1222,8 @@ export function tickPhase(room: Room, now: number = Date.now()): boolean {
   }
 
   if (room.phase === "finding") {
+    // Any marker placed before the clock expired counts, confirmed or not.
+    confirmLivePins(room);
     if (isServerPicked(room)) {
       // Solo / HP: score whatever guesses exist. A player who never guessed
       // simply takes no points (and, in HP, no damage) for the round. `force`

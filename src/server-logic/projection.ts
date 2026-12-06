@@ -63,6 +63,7 @@ function publicPlayer(p: Room["players"][number]): PublicPlayer {
     guessMultiplier: p.guessMultiplier,
     // Only a live freeze is worth sending; an expired one is noise.
     frozenUntil: p.frozenUntil != null && p.frozenUntil > Date.now() ? p.frozenUntil : null,
+    movementMode: p.movementMode ?? "free",
   };
 }
 
@@ -420,6 +421,12 @@ export function projectFor(room: Room, viewerId: string): PublicState {
       viewer && viewer.frozenUntil != null && viewer.frozenUntil > Date.now()
         ? viewer.frozenUntil
         : null,
+    // Movement is per player: the viewer's own rule decides their Street View
+    // lock, while `settings.movementMode` remains the room default.
+    yourMovementMode:
+      viewer && viewer.movementMode
+        ? viewer.movementMode
+        : room.settings.movementMode,
     // Only reveal the answer to someone who can actually cast a spell with it.
     spellTarget: spellTargetFor(room, viewer, targetId),
 
@@ -447,9 +454,16 @@ export function projectFor(room: Room, viewerId: string): PublicState {
     // the case roulette. `isWatcher` handles the server-picked modes too, where
     // there is no `targetId` and the previous `guesses[targetId ?? ""]` test
     // never matched — so the roulette was never projected in solo/HP.
+    //
+    // A player who has just locked a guess becomes a watcher, but their own
+    // case is already shown locally; replaying it over the opponent's view is
+    // noise, so only somebody else's live case is projected.
     liveCase:
-      room.phase === "finding" && isWatcher(room, viewerId)
-        ? room.liveCase ?? null
+      room.phase === "finding" &&
+      isWatcher(room, viewerId) &&
+      room.liveCase &&
+      room.liveCase.playerId !== viewerId
+        ? room.liveCase
         : null,
 
     result: result,
