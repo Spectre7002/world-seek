@@ -1,7 +1,7 @@
 "use client";
 
-import type { MovementMode, PublicPlayer } from "@/shared/types";
-import { MOVEMENT_MODES } from "@/shared/types";
+import type { MovementMode, NmpzDuration, PublicPlayer } from "@/shared/types";
+import { MOVEMENT_MODES, NMPZ_DURATIONS } from "@/shared/types";
 import { emojiUrl } from "@/shared/emojis";
 import { useLanguage } from "@/lib/language";
 
@@ -11,9 +11,15 @@ interface Props {
   showHidden?: boolean;
   hiddenLabel?: string;
   speakingIds?: Set<string>;
+  /** Show per-player movement badges in the lobby. */
+  showMovement?: boolean;
   /** Show the per-player movement selector (host, lobby only). */
   movementEditable?: boolean;
-  onChangeMovement?: (playerId: string, movementMode: MovementMode) => void;
+  onChangeMovement?: (
+    playerId: string,
+    movementMode?: MovementMode,
+    nmpzDuration?: NmpzDuration,
+  ) => void;
 }
 
 export default function PlayerList({
@@ -22,6 +28,7 @@ export default function PlayerList({
   showHidden,
   hiddenLabel = "ready",
   speakingIds,
+  showMovement,
   movementEditable,
   onChangeMovement,
 }: Props) {
@@ -45,28 +52,63 @@ export default function PlayerList({
             {p.spectator && <span className="badge">{t("Spectator")}</span>}
             {!p.connected && <span className="badge off">{t("offline")}</span>}
           </div>
-          <div className="row" style={{ gap: 8 }}>
-            {movementEditable && (
-              <select
-                value={p.movementMode}
-                aria-label={t("Movement") + ": " + p.name}
-                title={t("Movement")}
-                disabled={!onChangeMovement}
-                onChange={(e) =>
-                  onChangeMovement?.(p.id, e.target.value as MovementMode)
-                }
-                style={{ padding: "4px 8px", borderRadius: 4, fontSize: 12 }}
-              >
-                {MOVEMENT_MODES.map((mode) => (
-                  <option key={mode} value={mode}>
-                    {mode === "free"
-                      ? t("Free movement")
-                      : mode === "no-move"
-                        ? t("No move")
-                        : t("NMPZ")}
-                  </option>
-                ))}
-              </select>
+          <div className="row" style={{ gap: 8, flexWrap: "wrap", justifyContent: "flex-end" }}>
+            {movementEditable ? (
+              <>
+                <select
+                  value={p.movementMode}
+                  aria-label={t("Movement") + ": " + p.name}
+                  title={t("Movement")}
+                  disabled={!onChangeMovement}
+                  onChange={(e) =>
+                    onChangeMovement?.(p.id, e.target.value as MovementMode)
+                  }
+                  style={{ padding: "4px 8px", borderRadius: 4, fontSize: 12 }}
+                >
+                  {MOVEMENT_MODES.map((mode) => (
+                    <option key={mode} value={mode}>
+                      {mode === "free"
+                        ? t("Free movement")
+                        : mode === "no-move"
+                          ? t("No move")
+                          : t("NMPZ")}
+                    </option>
+                  ))}
+                </select>
+                {p.movementMode === "NMPZ" && (
+                  <select
+                    value={p.nmpzDuration ?? 0}
+                    aria-label={t("NMPZ view time") + ": " + p.name}
+                    title={t("NMPZ view time")}
+                    disabled={!onChangeMovement}
+                    onChange={(e) =>
+                      onChangeMovement?.(
+                        p.id,
+                        undefined,
+                        Number(e.target.value) as NmpzDuration,
+                      )
+                    }
+                    style={{ padding: "4px 8px", borderRadius: 4, fontSize: 12 }}
+                  >
+                    {NMPZ_DURATIONS.map((sec) => (
+                      <option key={sec} value={sec}>
+                        {sec === 0
+                          ? `∞ (${t("No black screen")})`
+                          : `${sec}${t("s_short")}`}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </>
+            ) : (
+              showMovement &&
+              p.movementMode !== "free" && (
+                <span className="badge nmpz-lobby-badge">
+                  {p.movementMode === "no-move"
+                    ? t("No move")
+                    : `🔒 NMPZ${(p.nmpzDuration ?? 0) > 0 ? ` · ${p.nmpzDuration}${t("s_short")}` : ""}`}
+                </span>
+              )
             )}
             {showHidden && (
               <span className={`badge ${p.hasHidden ? "good" : ""}`}>

@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { loadGoogleMaps } from "@/lib/mapsLoader";
-import type { LatLng, MovementMode } from "@/shared/types";
+import type { LatLng, MovementMode, NmpzDuration } from "@/shared/types";
 import { useLanguage } from "@/lib/language";
 import { streetViewSource } from "@/lib/streetViewSource";
 
@@ -60,6 +60,15 @@ interface Props {
    * gets the same lock.
    */
   movementMode?: MovementMode;
+  /** Seconds Street View stays visible in NMPZ before turning black (0 = always visible). */
+  nmpzDuration?: NmpzDuration;
+  /** Session storage key so a page refresh cannot reset the NMPZ blackout timer. */
+  blackoutStorageKey?: string;
+  /** Reports NMPZ blackout phase & remaining time to the parent HUD. */
+  onBlackoutStateChange?: (info: {
+    phase: "idle" | "loading" | "visible" | "blackout";
+    remainingMs: number;
+  }) => void;
 }
 
 export default function StreetView(props: Props) {
@@ -127,6 +136,20 @@ export default function StreetView(props: Props) {
   const [ready, setReady] = useState(false);
   const [heading, setHeading] = useState(0);
   const [panoHistory, setPanoHistory] = useState<string[]>([]);
+  const [loadedPanoId, setLoadedPanoId] = useState<string | null>(null);
+  const [alignedPanoId, setAlignedPanoId] = useState<string | null>(null);
+  const [blackoutPhase, setBlackoutPhase] = useState<
+    "idle" | "loading" | "visible" | "blackout"
+  >("idle");
+  const onBlackoutStateChangeRef = useRef(props.onBlackoutStateChange);
+  onBlackoutStateChangeRef.current = props.onBlackoutStateChange;
+  const nmpzDuration: NmpzDuration = props.nmpzDuration ?? 0;
+  const nmpzBlackoutEnabled =
+    mode === "pano" &&
+    !follow &&
+    movementMode === "NMPZ" &&
+    nmpzDuration > 0 &&
+    Boolean(panoId);
   const { t } = useLanguage();
 
   async function hybridRoadSnap(
@@ -360,6 +383,8 @@ export default function StreetView(props: Props) {
 
     pano.addListener("status_changed", function () {
       if (pano.getStatus() === google.maps.StreetViewStatus.OK) {
+        const id = pano.getPano();
+        if (id) setLoadedPanoId(id);
         applyFollowCamera();
         applyNmpzView(pano);
         emitView(pano);
@@ -377,7 +402,11 @@ export default function StreetView(props: Props) {
       if (currentPano) linksByPanoRef.current.set(currentPano, links);
       // NMPZ: face along the road and zoom fully out before locking the camera.
       applyNmpzView(pano);
-      prefetchNextPano(prefetchPano, links, pano.getPov().heading);
+      if (currentPano) setAlignedPanoId(currentPano);
+      // Only prefetch neighbouring panoramas when the player is allowed to walk.
+      if (movementModeRef.current === "free") {
+        prefetchNextPano(prefetchPano, links, pano.getPov().heading);
+      }
     });
 
     pano.addListener("pov_changed", function () {
@@ -527,11 +556,241 @@ export default function StreetView(props: Props) {
       if (!ready || !panoRef.current || mode !== "pano") return;
       if (follow) return;
       if (panoId) {
+        // Ensure a previous round's NMPZ blackout does not leave the panorama hidden.
+        panoRef.current.setVisible(true);
+        if (
+          panoRef.current.getPano() === panoId &&
+          panoRef.current.getStatus() === google.maps.StreetViewStatus.OK
+        ) {
+          setLoadedPanoId(panoId);
+          setAlignedPanoId(panoId);
+        } else {
+          setLoadedPanoId(null);
+          setAlignedPanoId(null);
+        }
         programmaticPanosRef.current.add(panoId);
         panoRef.current.setPano(panoId);
       }
     },
     [ready, mode, panoId, follow]
+  );
+
+  // NMPZ blackout phase management:
+  // 1. Start in "loading" behind an opaque curtain until the panorama reports OK
+  //    (plus a brief settle so WebGL tiles & NMPZ road alignment render first).
+  // 2. Reveal the frame ("visible") and wait `nmpzDuration` seconds.
+  // 3. Cover the entire Street View area with a solid black screen ("blackout")
+  //    and hide the panorama instance.
+  useEffect(
+    function () {
+      if (!nmpzBlackoutEnabled) {
+        setBlackoutPhase("idle");
+        onBlackoutStateChangeRef.current?.({ phase: "idle", remainingMs: 0 });
+        if (panoRef.current && mode === "pano") {
+          panoRef.current.setVisible(true);
+        }
+        return;
+      }
+
+      const storageKey = props.blackoutStorageKey;
+      if (storageKey && typeof window !== "undefined") {
+        try {
+          const saved = window.sessionStorage.getItem(storageKey);
+          if (saved === "expired") {
+            setBlackoutPhase("blackout");
+            panoRef.current?.setVisible(false);
+            onBlackoutStateChangeRef.current?.({ phase: "blackout", remainingMs: 0 });
+            return;
+          }
+          if (saved && Number.isFinite(Number(saved)) && Date.now() >= Number(saved)) {
+            window.sessionStorage.setItem(storageKey, "expired");
+            setBlackoutPhase("blackout");
+            panoRef.current?.setVisible(false);
+            onBlackoutStateChangeRef.current?.({ phase: "blackout", remainingMs: 0 });
+            return;
+          }
+        } catch {
+          // Ignore storage errors (e.g. private browsing).
+        }
+      }
+
+      setBlackoutPhase("loading");
+      panoRef.current?.setVisible(true);
+      onBlackoutStateChangeRef.current?.({
+        phase: "loading",
+        remainingMs: nmpzDuration * 1000,
+      });
+
+      // Safety fallback: never stay stuck in loading if Google status_changed stalls.
+      const fallbackId = window.setTimeout(function () {
+        setBlackoutPhase((prev) => (prev === "loading" ? "visible" : prev));
+      }, 6000);
+
+      return function () {
+        window.clearTimeout(fallbackId);
+      };
+    },
+    [nmpzBlackoutEnabled, panoId, nmpzDuration, props.blackoutStorageKey, mode],
+  );
+
+  useEffect(
+    function () {
+      if (!nmpzBlackoutEnabled || blackoutPhase !== "loading") return;
+      if (!panoId || loadedPanoId !== panoId) return;
+
+      // Wait until road alignment (`links_changed`) has occurred (or 350ms if
+      // no links event arrives), plus both a minimum WebGL tile-decode/fade
+      // settle (1200ms) and network quietness after the last Street View tile
+      // download finishes, so even a 0.1s flash shows a crisp high-res frame.
+      let cancelled = false;
+      let revealTimer: number | null = null;
+      let maxTimer: number | null = null;
+      let raf1: number | null = null;
+      let raf2: number | null = null;
+      let observer: PerformanceObserver | null = null;
+
+      const minReadyAt = Date.now() + (alignedPanoId === panoId ? 1200 : 1500);
+      let quietAfterAt = minReadyAt;
+
+      function revealNow() {
+        if (cancelled) return;
+        if (revealTimer !== null) window.clearTimeout(revealTimer);
+        if (maxTimer !== null) window.clearTimeout(maxTimer);
+        if (observer) observer.disconnect();
+        raf1 = window.requestAnimationFrame(function () {
+          raf2 = window.requestAnimationFrame(function () {
+            if (!cancelled) setBlackoutPhase("visible");
+          });
+        });
+      }
+
+      function scheduleReveal() {
+        if (cancelled) return;
+        if (revealTimer !== null) window.clearTimeout(revealTimer);
+        const delay = Math.max(0, Math.max(minReadyAt, quietAfterAt) - Date.now());
+        revealTimer = window.setTimeout(revealNow, delay);
+      }
+
+      if (typeof PerformanceObserver !== "undefined") {
+        try {
+          observer = new PerformanceObserver(function (list) {
+            const entries = list.getEntries();
+            let sawTile = false;
+            for (let i = 0; i < entries.length; i++) {
+              const name = entries[i].name;
+              if (
+                name.includes("streetviewpixels") ||
+                name.includes("cbk") ||
+                name.includes("ggpht") ||
+                name.includes("googleusercontent") ||
+                name.includes("maps/vt")
+              ) {
+                sawTile = true;
+                break;
+              }
+            }
+            if (sawTile) {
+              quietAfterAt = Date.now() + 450;
+              scheduleReveal();
+            }
+          });
+          observer.observe({ type: "resource", buffered: false });
+        } catch {
+          // Ignore unsupported PerformanceObserver environments.
+        }
+      }
+
+      scheduleReveal();
+      // Hard cap so slow/stalled tile requests never keep the player waiting too long.
+      maxTimer = window.setTimeout(revealNow, 3800);
+
+      return function () {
+        cancelled = true;
+        if (revealTimer !== null) window.clearTimeout(revealTimer);
+        if (maxTimer !== null) window.clearTimeout(maxTimer);
+        if (raf1 !== null) window.cancelAnimationFrame(raf1);
+        if (raf2 !== null) window.cancelAnimationFrame(raf2);
+        if (observer) observer.disconnect();
+      };
+    },
+    [nmpzBlackoutEnabled, blackoutPhase, panoId, loadedPanoId, alignedPanoId],
+  );
+
+  useEffect(
+    function () {
+      if (!nmpzBlackoutEnabled || blackoutPhase !== "visible") return;
+
+      let cancelled = false;
+      let timeoutId: number | null = null;
+      let intervalId: number | null = null;
+      const storageKey = props.blackoutStorageKey;
+
+      const rafId = window.requestAnimationFrame(function () {
+        if (cancelled) return;
+
+        let durationMs = nmpzDuration * 1000;
+        const now = Date.now();
+        if (storageKey && typeof window !== "undefined") {
+          try {
+            const saved = window.sessionStorage.getItem(storageKey);
+            if (saved === "expired") {
+              durationMs = 0;
+            } else if (saved && Number.isFinite(Number(saved))) {
+              durationMs = Math.max(0, Number(saved) - now);
+            } else {
+              window.sessionStorage.setItem(storageKey, String(now + durationMs));
+            }
+          } catch {
+            // Ignore storage errors.
+          }
+        }
+
+        const deadline = Date.now() + durationMs;
+        onBlackoutStateChangeRef.current?.({
+          phase: "visible",
+          remainingMs: durationMs,
+        });
+
+        if (durationMs <= 0) {
+          setBlackoutPhase("blackout");
+          panoRef.current?.setVisible(false);
+          onBlackoutStateChangeRef.current?.({ phase: "blackout", remainingMs: 0 });
+          return;
+        }
+
+        if (durationMs >= 1000) {
+          intervalId = window.setInterval(function () {
+            const left = Math.max(0, deadline - Date.now());
+            onBlackoutStateChangeRef.current?.({
+              phase: "visible",
+              remainingMs: left,
+            });
+          }, 100);
+        }
+
+        timeoutId = window.setTimeout(function () {
+          if (intervalId !== null) window.clearInterval(intervalId);
+          if (storageKey && typeof window !== "undefined") {
+            try {
+              window.sessionStorage.setItem(storageKey, "expired");
+            } catch {
+              // Ignore storage errors.
+            }
+          }
+          setBlackoutPhase("blackout");
+          panoRef.current?.setVisible(false);
+          onBlackoutStateChangeRef.current?.({ phase: "blackout", remainingMs: 0 });
+        }, durationMs);
+      });
+
+      return function () {
+        cancelled = true;
+        window.cancelAnimationFrame(rafId);
+        if (timeoutId !== null) window.clearTimeout(timeoutId);
+        if (intervalId !== null) window.clearInterval(intervalId);
+      };
+    },
+    [nmpzBlackoutEnabled, blackoutPhase, nmpzDuration, props.blackoutStorageKey],
   );
 
   useEffect(
@@ -653,8 +912,10 @@ export default function StreetView(props: Props) {
   return (
     <div
       ref={wrapRef}
-      style={{ position: "relative", width: "100%", height: "100%" }}
-      className={`${className ?? ""}${noPan ? " street-view-strict-lock" : ""}`}
+      style={{ position: "relative", width: "100%", height: "100%", zIndex: 0 }}
+      className={`${className ?? ""}${noPan ? " street-view-strict-lock" : ""}${
+        blackoutPhase === "blackout" ? " street-view-blackout" : ""
+      }`}
       onClickCapture={function (event) {
         const target = event.target;
         if (target instanceof HTMLElement && target.closest("a")) {
@@ -738,6 +999,18 @@ export default function StreetView(props: Props) {
           </div>
         </div>
       </div>
+      {blackoutPhase === "loading" && (
+        <div className="sv-blackout-overlay is-loading" role="status">
+          <span className="sv-blackout-label">{t("Loading panorama…")}</span>
+        </div>
+      )}
+      {blackoutPhase === "blackout" && (
+        <div className="sv-blackout-overlay is-blackout" role="status">
+          <span className="sv-blackout-label">
+            🔒 NMPZ · {t("Time is up — place your guess on the map")}
+          </span>
+        </div>
+      )}
     </div>
   );
 }

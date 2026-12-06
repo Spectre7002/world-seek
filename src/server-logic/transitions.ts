@@ -105,6 +105,7 @@ export function createRoom(
   };
   // The room-wide setting is the default each seat starts from.
   player.movementMode = room.settings.movementMode;
+  player.nmpzDuration = room.settings.nmpzDuration;
   return { room: room, player: player };
 }
 
@@ -143,6 +144,7 @@ function newPlayer(
     lastCaseItem: null,
     frozenUntil: null,
     movementMode: "free",
+    nmpzDuration: 0,
     roundsScored: 0,
     bestDistanceKm: null,
     perfectGuesses: 0,
@@ -234,6 +236,7 @@ export function addPlayer(
   const player = newPlayer(trimmed, false, resolved, playerKey);
   player.spectator = spectator;
   player.movementMode = room.settings.movementMode;
+  player.nmpzDuration = room.settings.nmpzDuration;
   room.players.push(player);
   systemMessage(
     room,

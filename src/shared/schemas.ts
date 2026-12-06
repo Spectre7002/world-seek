@@ -54,10 +54,24 @@ export const settingsPayloadSchema = z.object({
   settings: z.unknown().optional(),
 });
 
-export const movementPayloadSchema = z.object({
-  playerId: z.string().max(64),
-  movementMode: z.enum(["free", "no-move", "NMPZ"]),
-});
+export const movementPayloadSchema = z
+  .object({
+    playerId: z.string().max(64),
+    movementMode: z.enum(["free", "no-move", "NMPZ"]).optional(),
+    nmpzDuration: z
+      .union([
+        z.literal(0),
+        z.literal(0.1),
+        z.literal(1),
+        z.literal(5),
+        z.literal(10),
+        z.literal(30),
+      ])
+      .optional(),
+  })
+  .refine((v) => v.movementMode !== undefined || v.nmpzDuration !== undefined, {
+    message: "At least one movement field must be provided",
+  });
 
 export const chatPayloadSchema = z.object({
   text: z.string().max(500),

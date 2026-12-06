@@ -8,8 +8,10 @@ import {
   CASE_TIER_KEYS,
   DEFAULT_SETTINGS,
   MOVEMENT_MODES,
+  NMPZ_DURATIONS,
   type CaseTierKey,
   type MovementMode,
+  type NmpzDuration,
   type Settings,
 } from "./types";
 
@@ -71,6 +73,12 @@ export function sanitizeSettings(v: unknown): Partial<Settings> {
   // client with no lock to apply and silently behave as "free".
   if (typeof o.movementMode === "string" && (MOVEMENT_MODES as string[]).includes(o.movementMode)) {
     out.movementMode = o.movementMode as MovementMode;
+  }
+  if (
+    typeof o.nmpzDuration === "number" &&
+    (NMPZ_DURATIONS as readonly number[]).includes(o.nmpzDuration)
+  ) {
+    out.nmpzDuration = o.nmpzDuration as NmpzDuration;
   }
   if (typeof o.cheatsEnabled === "boolean") out.cheatsEnabled = o.cheatsEnabled;
   if (typeof o.caseEnabled === "boolean") out.caseEnabled = o.caseEnabled;

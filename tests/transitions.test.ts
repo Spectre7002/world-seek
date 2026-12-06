@@ -402,6 +402,54 @@ test("data and config", async (t) => {
     assert.deepEqual(MOVEMENT_MODES, ["free", "no-move", "NMPZ"]);
   });
 
+  await t.test("nmpzDuration is whitelisted and inherited per player", async () => {
+    const { NMPZ_DURATIONS } = await import("../src/shared/types");
+    const { movementPayloadSchema } = await import("../src/shared/schemas");
+    const { addPlayer, createRoom } = await import("../src/server-logic/transitions");
+    const { projectFor } = await import("../src/server-logic/projection");
+
+    assert.equal(DEFAULT_SETTINGS.nmpzDuration, 0);
+    assert.deepEqual(NMPZ_DURATIONS, [0, 0.1, 1, 5, 10, 30]);
+    for (const sec of NMPZ_DURATIONS) {
+      assert.equal(sanitizeSettings({ nmpzDuration: sec }).nmpzDuration, sec);
+    }
+    assert.equal(sanitizeSettings({ nmpzDuration: 3 }).nmpzDuration, undefined);
+    assert.equal(sanitizeSettings({ nmpzDuration: -1 }).nmpzDuration, undefined);
+    assert.equal(sanitizeSettings({ nmpzDuration: "5" }).nmpzDuration, undefined);
+
+    assert.equal(
+      movementPayloadSchema.safeParse({ playerId: "p1", nmpzDuration: 0.1 }).success,
+      true,
+    );
+    assert.equal(
+      movementPayloadSchema.safeParse({ playerId: "p1", movementMode: "NMPZ", nmpzDuration: 10 }).success,
+      true,
+    );
+    assert.equal(
+      movementPayloadSchema.safeParse({ playerId: "p1", nmpzDuration: 7 }).success,
+      false,
+    );
+    assert.equal(
+      movementPayloadSchema.safeParse({ playerId: "p1" }).success,
+      false,
+    );
+
+    const created = createRoom("Host", { movementMode: "NMPZ", nmpzDuration: 5 });
+    assert.equal(created.player.nmpzDuration, 5);
+    const guest = addPlayer(created.room, "Guest", "fox");
+    if (!guest.ok) throw new Error("join failed");
+    assert.equal(guest.player.nmpzDuration, 5);
+
+    // Host gives guest a different NMPZ blackout duration without affecting host.
+    guest.player.nmpzDuration = 0.1;
+    assert.equal(projectFor(created.room, created.player.id).yourNmpzDuration, 5);
+    assert.equal(projectFor(created.room, guest.player.id).yourNmpzDuration, 0.1);
+    const guestPublic = projectFor(created.room, created.player.id).players.find(
+      (p) => p.id === guest.player.id,
+    );
+    assert.equal(guestPublic?.nmpzDuration, 0.1);
+  });
+
   await t.test("movement mode is inherited per seat and projected per viewer", async () => {
     const { addPlayer, createRoom } = await import("../src/server-logic/transitions");
     const { projectFor } = await import("../src/server-logic/projection");

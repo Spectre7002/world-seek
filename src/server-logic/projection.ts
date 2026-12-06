@@ -64,6 +64,7 @@ function publicPlayer(p: Room["players"][number]): PublicPlayer {
     // Only a live freeze is worth sending; an expired one is noise.
     frozenUntil: p.frozenUntil != null && p.frozenUntil > Date.now() ? p.frozenUntil : null,
     movementMode: p.movementMode ?? "free",
+    nmpzDuration: p.nmpzDuration ?? 0,
   };
 }
 
@@ -427,6 +428,10 @@ export function projectFor(room: Room, viewerId: string): PublicState {
       viewer && viewer.movementMode
         ? viewer.movementMode
         : room.settings.movementMode,
+    yourNmpzDuration:
+      viewer && viewer.nmpzDuration !== undefined
+        ? viewer.nmpzDuration
+        : room.settings.nmpzDuration,
     // Only reveal the answer to someone who can actually cast a spell with it.
     spellTarget: spellTargetFor(room, viewer, targetId),
 

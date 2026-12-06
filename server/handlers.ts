@@ -441,6 +441,11 @@ export function registerHandlers(io: Server): void {
               s.room.players[i].movementMode = clean.movementMode;
             }
           }
+          if (clean.nmpzDuration !== undefined) {
+            for (let i = 0; i < s.room.players.length; i++) {
+              s.room.players[i].nmpzDuration = clean.nmpzDuration;
+            }
+          }
           saveRoom(s.room);
           broadcastState(io, s.room);
         }
@@ -453,7 +458,7 @@ export function registerHandlers(io: Server): void {
     socket.on(
       "game:movement",
       function (
-        payload: { playerId?: string; movementMode?: string },
+        payload: { playerId?: string; movementMode?: string; nmpzDuration?: number },
         cb?: AckFn,
       ) {
         const parsed = parsePayload(movementPayloadSchema, payload);
@@ -465,7 +470,12 @@ export function registerHandlers(io: Server): void {
         }
         const target = findPlayer(s.room, parsed.playerId);
         if (!target) return reply(cb, { ok: false, reason: "rejected" });
-        target.movementMode = parsed.movementMode;
+        if (parsed.movementMode !== undefined) {
+          target.movementMode = parsed.movementMode;
+        }
+        if (parsed.nmpzDuration !== undefined) {
+          target.nmpzDuration = parsed.nmpzDuration;
+        }
         saveRoom(s.room);
         broadcastState(io, s.room);
         reply(cb, { ok: true });

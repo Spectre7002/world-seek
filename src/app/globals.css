@@ -376,6 +376,39 @@ select option {
   pointer-events: none;
 }
 
+.street-view-blackout .street-view-canvas {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.sv-blackout-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  text-align: center;
+  pointer-events: all;
+  user-select: none;
+}
+
+.sv-blackout-overlay.is-loading {
+  background: #090d16;
+}
+
+.sv-blackout-overlay.is-blackout {
+  background: #000000;
+}
+
+.sv-blackout-label {
+  color: rgba(255, 255, 255, 0.32);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
 button:disabled {
   opacity: 0.4;
   cursor: not-allowed;
@@ -639,6 +672,18 @@ button.stepper-btn {
   min-width: 0;
 }
 
+.nmpz-time-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.nmpz-time-list .coverage-toggle {
+  min-width: 48px;
+  padding: 7px 11px;
+  font-size: 13px;
+}
+
 @media (max-width: 760px) {
   .lobby-shell {
     width: calc(100vw - 24px) !important;
@@ -841,6 +886,10 @@ button.stepper-btn {
   box-shadow: var(--shadow-main);
   font-weight: 700;
   pointer-events: none;
+}
+
+.round-hud:empty {
+  display: none;
 }
 
 .round-hud .timer-badge {
@@ -1125,6 +1174,12 @@ button.stepper-btn {
   font-weight: 700;
   letter-spacing: 0.04em;
   white-space: nowrap;
+}
+
+.nmpz-lobby-badge {
+  border-color: rgba(251, 191, 36, 0.45);
+  background: rgba(69, 26, 3, 0.55);
+  color: #fcd34d;
 }
 
 /* Case tier chips in the lobby. */

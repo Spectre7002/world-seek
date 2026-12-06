@@ -369,6 +369,18 @@ const translations: Record<string, { en: string; ru: string }> = {
   "Free movement": { en: "Free movement", ru: "Свободное" },
   "No move": { en: "No move", ru: "Без движения" },
   NMPZ: { en: "NMPZ", ru: "NMPZ" },
+  "NMPZ view time": { en: "NMPZ screen time", ru: "Время показа в NMPZ" },
+  "How long Street View stays visible before turning black": {
+    en: "How long Street View stays visible before turning black.",
+    ru: "Сколько секунд виден Street View до чёрного экрана.",
+  },
+  "No black screen": { en: "No black screen", ru: "Без чёрного экрана" },
+  s_short: { en: "s", ru: " с" },
+  "Black screen": { en: "Black screen", ru: "Чёрный экран" },
+  "Time is up — place your guess on the map": {
+    en: "Time is up — place your guess on the map",
+    ru: "Время вышло — отметьте место на карте",
+  },
   "Loading...": { en: "Loading...", ru: "Загрузка..." },
   "Waiting for the host to return to the lobby...": {
     en: "Waiting for the host to return to the lobby...",

@@ -12,6 +12,7 @@ import type {
   LiveView,
   LiveCase,
   MovementMode,
+  NmpzDuration,
   PeekAck,
   PublicState,
   ReconnectAck,
@@ -376,9 +377,14 @@ export function useGame(code: string) {
 
   const updatePlayerMovement = useCallback(function (
     playerId: string,
-    movementMode: MovementMode,
+    movementMode?: MovementMode,
+    nmpzDuration?: NmpzDuration,
   ) {
-    dispatch("game:movement", { playerId: playerId, movementMode: movementMode });
+    dispatch("game:movement", {
+      playerId: playerId,
+      ...(movementMode !== undefined ? { movementMode } : {}),
+      ...(nmpzDuration !== undefined ? { nmpzDuration } : {}),
+    });
   }, [dispatch]);
 
   const openCase = useCallback(function (): Promise<{ ok: boolean; hint?: any }> {

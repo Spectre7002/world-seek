@@ -6,10 +6,11 @@ import type {
   CaseTierKey,
   MapId,
   MovementMode,
+  NmpzDuration,
   PublicState,
   Settings,
 } from "@/shared/types";
-import { CASE_TIER_KEYS, MOVEMENT_MODES } from "@/shared/types";
+import { CASE_TIER_KEYS, MOVEMENT_MODES, NMPZ_DURATIONS } from "@/shared/types";
 import PlayerList from "./PlayerList";
 import LanguageSwitch from "./LanguageSwitch";
 import { useLanguage } from "@/lib/language";
@@ -19,7 +20,11 @@ interface Props {
   state: PublicState;
   onStart: () => void;
   onUpdateSettings?: (settings: Partial<Settings>) => void;
-  onUpdatePlayerMovement?: (playerId: string, movementMode: MovementMode) => void;
+  onUpdatePlayerMovement?: (
+    playerId: string,
+    movementMode?: MovementMode,
+    nmpzDuration?: NmpzDuration,
+  ) => void;
   speakingIds?: Set<string>;
 }
 
@@ -131,6 +136,12 @@ export default function Lobby(props: Props) {
   function selectMovementMode(movementMode: MovementMode) {
     if (onUpdateSettings && state.settings.movementMode !== movementMode) {
       onUpdateSettings({ movementMode });
+    }
+  }
+
+  function selectNmpzDuration(nmpzDuration: NmpzDuration) {
+    if (onUpdateSettings && (state.settings.nmpzDuration ?? 0) !== nmpzDuration) {
+      onUpdateSettings({ nmpzDuration });
     }
   }
 
@@ -263,6 +274,7 @@ export default function Lobby(props: Props) {
             <PlayerList
               players={state.players}
               speakingIds={speakingIds}
+              showMovement
               movementEditable={isGM}
               onChangeMovement={props.onUpdatePlayerMovement}
             />
@@ -427,6 +439,40 @@ export default function Lobby(props: Props) {
                   ))}
                 </div>
               </div>
+
+              {state.settings.movementMode === "NMPZ" && (
+                <div className="setting-row">
+                  <div className="setting-info">
+                    <span className="setting-label">{t("NMPZ view time")}</span>
+                    <span className="setting-desc">
+                      {t("How long Street View stays visible before turning black")}
+                    </span>
+                  </div>
+                  <div
+                    className="nmpz-time-list"
+                    role="group"
+                    aria-label={t("NMPZ view time")}
+                    style={{ marginTop: 12 }}
+                  >
+                    {NMPZ_DURATIONS.map((sec) => {
+                      const active = (state.settings.nmpzDuration ?? 0) === sec;
+                      return (
+                        <button
+                          key={sec}
+                          type="button"
+                          className={`coverage-toggle nmpz-time-chip${active ? " is-on" : ""}`}
+                          aria-pressed={active}
+                          disabled={!isGM}
+                          title={sec === 0 ? t("No black screen") : undefined}
+                          onClick={() => selectNmpzDuration(sec)}
+                        >
+                          {sec === 0 ? "∞" : `${sec}${t("s_short")}`}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {!isSolo && <div className="setting-row">
                 <div className="setting-info">

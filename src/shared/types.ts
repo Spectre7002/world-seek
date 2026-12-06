@@ -49,6 +49,11 @@ export interface Settings {
    */
   movementMode: MovementMode;
   /**
+   * Default NMPZ Street View visibility duration in seconds before the screen
+   * turns black (`0` = always visible, no black screen).
+   */
+  nmpzDuration: NmpzDuration;
+  /**
    * Shared seed for the server-picked location sequence. Empty means "pick
    * randomly". A non-empty seed makes every player who joins the same room see
    * the same locations in the same order, which is what the daily challenge and
@@ -62,6 +67,11 @@ export type CaseMode = "standard" | "better_odds";
 export type MovementMode = "free" | "no-move" | "NMPZ";
 
 export const MOVEMENT_MODES: MovementMode[] = ["free", "no-move", "NMPZ"];
+
+/** Allowed Street View visibility durations (in seconds) for strict NMPZ mode. `0` = no black screen. */
+export type NmpzDuration = 0 | 0.1 | 1 | 5 | 10 | 30;
+
+export const NMPZ_DURATIONS: readonly NmpzDuration[] = [0, 0.1, 1, 5, 10, 30];
 
 /**
  * Case rarity tiers. The host can enable a subset in the lobby and the roll
@@ -121,6 +131,7 @@ export const DEFAULT_SETTINGS: Settings = {
   caseTiers: [...CASE_TIER_KEYS],
   gameMode: "classic",
   movementMode: "free",
+  nmpzDuration: 0,
   seed: "",
 };
 
@@ -325,6 +336,8 @@ export interface Player {
   frozenUntil: number | null;
   /** This player's movement rule in the finding phase (host-configurable). */
   movementMode: MovementMode;
+  /** Seconds Street View stays visible before black screen in NMPZ (0 = always visible). */
+  nmpzDuration: NmpzDuration;
 }
 
 export interface Room {
@@ -399,6 +412,8 @@ export interface PublicPlayer {
   frozenUntil: number | null;
   /** This player's movement rule in the finding phase. */
   movementMode: MovementMode;
+  /** Seconds Street View stays visible before black screen in NMPZ (0 = always visible). */
+  nmpzDuration: NmpzDuration;
 }
 
 export interface CurrentTarget {
@@ -505,6 +520,8 @@ export interface PublicState {
   youFrozenUntil: number | null;
   /** The viewer's own movement rule, so the panorama only locks them. */
   yourMovementMode: MovementMode;
+  /** The viewer's own NMPZ black-screen timer in seconds (0 = always visible). */
+  yourNmpzDuration: NmpzDuration;
   /**
    * Coordinates the viewer's spells may be cast against. Only sent when the
    * viewer actually owns a spell, so it is not a free hint for everyone.

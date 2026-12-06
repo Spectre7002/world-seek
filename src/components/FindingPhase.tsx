@@ -399,6 +399,10 @@ export default function FindingPhase(props: Props) {
   const onView = props.onView;
 
   const [guess, setGuess] = useState<LatLng | null>(null);
+  const [blackoutInfo, setBlackoutInfo] = useState<{
+    phase: "idle" | "loading" | "visible" | "blackout";
+    remainingMs: number;
+  }>({ phase: "idle", remainingMs: 0 });
   const roundLabel = state.settings.gameMode === "hp"
     ? t("Round") + " " + (state.currentRound + 1)
     : t("Round") + " " + (state.currentRound + 1) + " " + t("of") + " " + state.totalRounds;
@@ -834,6 +838,16 @@ export default function FindingPhase(props: Props) {
             {state.yourMovementMode === "NMPZ" && (
               <span className="nmpz-badge" role="status">
                 🔒 NMPZ
+                {(state.yourNmpzDuration ?? 0) > 0 && (
+                  <>
+                    {" · "}
+                    {blackoutInfo.phase === "blackout"
+                      ? t("Black screen")
+                      : blackoutInfo.phase === "visible"
+                        ? `${(Math.max(0, blackoutInfo.remainingMs) / 1000).toFixed(1)}${t("s_short")}`
+                        : `${state.yourNmpzDuration}${t("s_short")}`}
+                  </>
+                )}
               </span>
             )}
           </div>
@@ -843,31 +857,40 @@ export default function FindingPhase(props: Props) {
             onView={state.serverPickedLocation ? undefined : onView}
             // NMPZ: the server records the rule, the panorama enforces it.
             movementMode={state.yourMovementMode}
+            nmpzDuration={state.yourNmpzDuration}
+            blackoutStorageKey={
+              state.currentTarget?.panoId
+                ? `ws-nmpz:${state.code}:${state.roundKey}:${state.youId}:${state.currentTarget.panoId}`
+                : undefined
+            }
+            onBlackoutStateChange={setBlackoutInfo}
           />
         </div>
 
-        <div className="round-hud" style={{ flexWrap: "wrap" }}>
-          {(findingTime > 0 || state.deadlineAt != null) && (
-            <Timer
-              seconds={findingTime}
-              // The server owns the phase clock; this deadline is the same one
-              // it will expire, so the display cannot drift from the truth.
-              deadlineAt={state.deadlineAt}
-              // Only submit a real pin. The old fallback guessed {0,0} — a
-              // scored guess in the Gulf of Guinea — so an idle player was
-              // penalised for a place they never picked.
-              onExpire={() => { if (guess) onGuess(guess); }}
-            />
-          )}
+        {(findingTime > 0 || state.deadlineAt != null || caseHint) && (
+          <div className="round-hud" style={{ flexWrap: "wrap" }}>
+            {(findingTime > 0 || state.deadlineAt != null) && (
+              <Timer
+                seconds={findingTime}
+                // The server owns the phase clock; this deadline is the same one
+                // it will expire, so the display cannot drift from the truth.
+                deadlineAt={state.deadlineAt}
+                // Only submit a real pin. The old fallback guessed {0,0} — a
+                // scored guess in the Gulf of Guinea — so an idle player was
+                // penalised for a place they never picked.
+                onExpire={() => { if (guess) onGuess(guess); }}
+              />
+            )}
 
-          {caseHint && (
-            <div style={{ padding: "6px 10px", border: `2px solid ${caseHint.tierColor}`, borderRadius: 4, background: "rgba(0,0,0,0.85)", fontSize: 13 }}>
-              <strong style={{ color: caseHint.tierColor }}>
-                {caseHint.tierName[lang] || caseHint.tierName.ru || caseHint.tierName}
-              </strong>: {caseHint.hintTitle[lang] || caseHint.hintTitle.ru || caseHint.hintTitle} ({caseHint.hintValue[lang] || caseHint.hintValue.ru || caseHint.hintValue})
-            </div>
-          )}
-        </div>
+            {caseHint && (
+              <div style={{ padding: "6px 10px", border: `2px solid ${caseHint.tierColor}`, borderRadius: 4, background: "rgba(0,0,0,0.85)", fontSize: 13 }}>
+                <strong style={{ color: caseHint.tierColor }}>
+                  {caseHint.tierName[lang] || caseHint.tierName.ru || caseHint.tierName}
+                </strong>: {caseHint.hintTitle[lang] || caseHint.hintTitle.ru || caseHint.hintTitle} ({caseHint.hintValue[lang] || caseHint.hintValue.ru || caseHint.hintValue})
+              </div>
+            )}
+          </div>
+        )}
 
         <FloatingMap
           title={t("Move the map and place your guess")}
