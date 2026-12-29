@@ -109,11 +109,31 @@ export interface CaseHintData {
   circle?: { center: LatLng; radiusMeters: number };
   band?: { min: number; max: number; axis: "lat" | "lng" };
   exact?: LatLng;
-  /** Set when the case roll was a spell; the client adds it to the inventory. */
+  /** Set when the case roll was a spell; the server adds it to the inventory. */
   spell?: SpellId;
-  /** Target coords bundled with a spell so it can be cast without cheats on. */
-  spellTarget?: LatLng;
 }
+
+export interface HeatmapCellEffect {
+  row: number;
+  col: number;
+  bounds: RegionBounds;
+  /** Discrete heat level: 3 = warmest cell, 2 = warm, 1 = cool, 0 = cold. */
+  heat: 0 | 1 | 2 | 3;
+  isWarmest: boolean;
+}
+
+export type SpellEffect =
+  | { kind: "scry"; at: LatLng; radiusMeters: number; hit: boolean }
+  | { kind: "compass"; at: LatLng; bearing: number }
+  | { kind: "arrow"; at: LatLng; bearing: number }
+  | { kind: "echo"; at: LatLng; distanceKm: number }
+  | { kind: "omen"; at: LatLng; range: string }
+  | {
+      kind: "heatmap";
+      at: LatLng;
+      cells: HeatmapCellEffect[];
+      warmestCenter: LatLng;
+    };
 export const DEFAULT_SETTINGS: Settings = {
   maxPoints: 5000,
   scoreScaleKm: 2000,
@@ -338,6 +358,8 @@ export interface Player {
   movementMode: MovementMode;
   /** Seconds Street View stays visible before black screen in NMPZ (0 = always visible). */
   nmpzDuration: NmpzDuration;
+  /** True when an offline HP player dropped to 0 HP while remaining players continued. */
+  hpEliminated?: boolean;
 }
 
 export interface Room {
@@ -366,6 +388,10 @@ export interface Room {
    * the next state broadcast would otherwise overwrite the client's copy.
    */
   liveCase?: LiveCase | null;
+  /** Per-player case hint opened during the current turn (survives page refresh). */
+  openedCases?: Record<string, CaseHintData>;
+  /** Player keys removed by vote-kick, barred from re-joining this room. */
+  kickedPlayerKeys?: string[];
   /**
    * Every scored round of the current game, in order. Reset when a new game
    * starts; projected to clients so the results screen can show a breakdown.
@@ -384,6 +410,11 @@ export interface Room {
   seedCursor?: number;
   /** Vote-kick tallies: target player id -> the ids that voted for it. */
   kickVotes?: Record<string, string[]>;
+  /**
+   * Monotonic offset bumped whenever a mid-turn target departure slides a new
+   * target into the same `currentRound` index, keeping `roundTurnKey` unique.
+   */
+  turnBump?: number;
   /**
    * System chat lines queued by a transition. Transitions have no socket
    * access, so they queue the text here and the next broadcast flushes it into
@@ -414,6 +445,8 @@ export interface PublicPlayer {
   movementMode: MovementMode;
   /** Seconds Street View stays visible before black screen in NMPZ (0 = always visible). */
   nmpzDuration: NmpzDuration;
+  /** True when an offline HP player dropped to 0 HP while remaining players continued. */
+  hpEliminated?: boolean;
 }
 
 export interface CurrentTarget {
@@ -436,12 +469,21 @@ export interface PublicGuess extends LatLng {
   appliedMultiplier?: number;
 }
 
+export interface MissedRoundPlayer {
+  playerId: string;
+  name: string;
+  emoji: string;
+  damage: number;
+}
+
 export interface RoundResult {
   targetId: string;
   targetName: string;
   targetEmoji: string;
   real: LatLng; // revealed only in results
   guesses: PublicGuess[];
+  /** HP-only: seated players who did not lock a guess before timeout and took penalty damage. */
+  missed?: MissedRoundPlayer[];
 }
 
 /**
@@ -510,7 +552,7 @@ export interface PublicState {
   youAreGameMaster: boolean;
   /** True when the viewer joined mid-game and is only watching. */
   youAreSpectator: boolean;
-  yourSpot?: LatLng; // hider's own spot (only sent to the hider)
+  yourSpot?: HidingSpot; // hider's own spot (only sent to the hider)
   /** The viewer's own spell inventory (server-owned, survives a refresh). */
   yourSpells: SpellCounts;
   /** Consecutive MIL_SPEC case rolls, and the count that forces a better tier. */
@@ -522,11 +564,8 @@ export interface PublicState {
   yourMovementMode: MovementMode;
   /** The viewer's own NMPZ black-screen timer in seconds (0 = always visible). */
   yourNmpzDuration: NmpzDuration;
-  /**
-   * Coordinates the viewer's spells may be cast against. Only sent when the
-   * viewer actually owns a spell, so it is not a free hint for everyone.
-   */
-  spellTarget?: LatLng;
+  /** The viewer's own opened case hint for the current turn, so a refresh restores it. */
+  yourCaseHint: CaseHintData | null;
 
   // hiding phase
   youHaveHidden: boolean;
@@ -580,6 +619,10 @@ export interface PublicState {
   kickVotes: Record<string, number>;
   /** How many votes a kick needs right now (majority of connected seats). */
   kickVotesNeeded: number;
+  /** Exact vote-kick threshold per target player id (accounts for offline/spectator targets). */
+  kickThresholds?: Record<string, number>;
+  /** Target player ids that this viewer has already voted to kick. */
+  yourKickVotes?: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -662,7 +705,8 @@ export type JoinError =
   | "in_progress"
   | "name_taken"
   | "emoji_taken"
-  | "full";
+  | "full"
+  | "kicked";
 
 export type JoinAck =
   | { ok: true; sessionToken: string; playerId: string }

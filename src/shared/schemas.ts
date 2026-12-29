@@ -83,6 +83,8 @@ export const reactionPayloadSchema = z.object({
 
 export const spellPayloadSchema = z.object({
   spell: z.string().max(32),
+  at: latLngSchema.optional(),
+  radiusMeters: z.number().finite().min(50).max(20_000_000).optional(),
 });
 
 export const voteKickPayloadSchema = z.object({

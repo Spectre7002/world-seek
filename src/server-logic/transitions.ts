@@ -14,7 +14,11 @@ import { isAvailableMap, pickLocation, type MapId } from "./locations";
 import { computeScore, haversineKm } from "../shared/scoring";
 import { generatePlayerId, generateRoomCode, generateToken } from "../shared/codes";
 import { DEFAULT_EMOJI, isValidEmoji } from "../shared/emojis";
-import { emptySpellCounts, FREEZE_DURATION_MS } from "../shared/spells";
+import {
+  emptySpellCounts,
+  FREEZE_DURATION_MS,
+  HP_FREEZE_DURATION_MS,
+} from "../shared/spells";
 import { PERFECT_DISTANCE_KM } from "../shared/achievements";
 import { recordFinishedGame } from "./history";
 import { getRoom } from "./store";
@@ -170,25 +174,41 @@ export function isFrozen(player: Player, now: number = Date.now()): boolean {
 }
 
 /**
- * Apply a FREEZE spell: block the current HP leader from guessing for a while.
- * Returns the frozen player, or null when there is nobody sensible to freeze
- * (solo game, everyone frozen already, or the caster is the only player).
+ * Apply a FREEZE spell: block the strongest active rival guesser for a while.
+ * Excludes the caster, already-frozen players, the current hider in classic
+ * mode, and anyone who has already locked in a guess this round.
  */
 export function applyFreeze(room: Room, casterId: string): Player | null {
   const now = Date.now();
-  const candidates = connectedPlayers(room).filter(
-    (p) => p.id !== casterId && !isFrozen(p, now),
-  );
+  const serverPicked = isServerPicked(room);
+  const targetId = serverPicked ? null : currentTargetId(room);
+  const guessKey = serverPicked ? "solo-" + room.currentRound : targetId;
+
+  const candidates = connectedPlayers(room).filter((p) => {
+    if (p.id === casterId) return false;
+    if (room.mode === "hp" && p.hp <= 0) return false;
+    if (isFrozen(p, now)) return false;
+    if (!serverPicked && targetId && p.id === targetId) return false;
+    if (guessKey && p.guesses[guessKey]) return false;
+    return true;
+  });
   if (candidates.length === 0) return null;
-  // Freeze the strongest rival: the highest HP, then the highest multiplier.
+
+  // Freeze the strongest active rival: HP/multiplier leader in HP mode,
+  // total-score leader in classic mode.
   let target = candidates[0];
   for (let i = 1; i < candidates.length; i++) {
     const c = candidates[i];
-    if (c.hp > target.hp || (c.hp === target.hp && c.guessMultiplier > target.guessMultiplier)) {
+    if (room.mode === "hp") {
+      if (c.hp > target.hp || (c.hp === target.hp && c.guessMultiplier > target.guessMultiplier)) {
+        target = c;
+      }
+    } else if (c.totalScore > target.totalScore) {
       target = c;
     }
   }
-  target.frozenUntil = now + FREEZE_DURATION_MS;
+  const duration = room.mode === "hp" ? HP_FREEZE_DURATION_MS : FREEZE_DURATION_MS;
+  target.frozenUntil = now + duration;
   return target;
 }
 
@@ -202,7 +222,7 @@ export function takenEmojis(room: Room): string[] {
 
 export type AddResult =
   | { ok: true; player: Player }
-  | { ok: false; error: "in_progress" | "name_taken" | "emoji_taken" | "full" };
+  | { ok: false; error: "in_progress" | "name_taken" | "emoji_taken" | "full" | "kicked" };
 
 export function addPlayer(
   room: Room,
@@ -210,6 +230,9 @@ export function addPlayer(
   emoji?: string,
   playerKey?: string,
 ): AddResult {
+  if (playerKey && room.kickedPlayerKeys?.includes(playerKey)) {
+    return { ok: false, error: "kicked" };
+  }
   // A late joiner is not turned away any more: they take a spectator seat and
   // are promoted to a real player when the room returns to the lobby.
   //
@@ -340,8 +363,10 @@ export function isServerPicked(room: Room): boolean {
  * spent. `cycleCount` is 1-based.
  */
 export function roundTurnKey(room: Room): number {
-  if (isServerPicked(room)) return room.currentRound + 1;
-  return (room.cycleCount || 1) * 10 + room.currentRound;
+  const base = isServerPicked(room)
+    ? room.currentRound + 1
+    : (room.cycleCount || 1) * 10 + room.currentRound;
+  return base + (room.turnBump ?? 0);
 }
 
 export function refreshDeadline(room: Room): void {
@@ -405,6 +430,11 @@ export function removePlayer(
     // the round and replayed the previous target's turn.
     if (orderIdx < room.currentRound) {
       room.currentRound -= 1;
+    } else if (wasCurrentTarget) {
+      // A new target just slid into the same `currentRound` slot. Bump the
+      // turn key so clients reset UI state and players can open a fresh case.
+      room.turnBump = (room.turnBump ?? 0) + 1000;
+      room.openedCases = {};
     }
   }
   return { removed: true, wasCurrentTarget: wasCurrentTarget };
@@ -412,6 +442,13 @@ export function removePlayer(
 
 export function startGame(room: Room): boolean {
   if (room.phase !== "lobby") return false;
+  // Anyone disconnected at start time becomes a spectator so an offline lobby
+  // seat cannot block a solo/multiplayer start or sit at 10,000 HP untouched.
+  for (let i = 0; i < room.players.length; i++) {
+    if (!room.players[i].connected) {
+      room.players[i].spectator = true;
+    }
+  }
   const connected = connectedPlayers(room);
   // Count seats, not rows: a spectator who is still watching must not make a
   // one-player room look like a two-player game.
@@ -438,6 +475,9 @@ export function startGame(room: Room): boolean {
   room.historyRecorded = false;
   room.seedCursor = 0;
   room.kickVotes = {};
+  room.turnBump = 0;
+  room.liveCase = null;
+  room.openedCases = {};
   systemMessage(room, "Game started — everyone is hiding");
 
   for (let i = 0; i < room.players.length; i++) {
@@ -447,16 +487,20 @@ export function startGame(room: Room): boolean {
     p.guesses = {};
     p.livePin = null;
     p.liveView = null;
-p.hp = 10000;
-p.guessMultiplier = 1;
+    p.hp = 10000;
+    p.guessMultiplier = 1;
     p.totalScore = 0;
     p.frozenUntil = null;
+    p.spells = emptySpellCounts();
+    p.casePity = 0;
+    p.lastCaseItem = null;
     // A case is per-turn: clear the "opened this turn" latch so the first turn
     // of the new game is not refused with "already_opened".
     p.caseOpenedRound = 0;
     p.roundsScored = 0;
     p.bestDistanceKm = null;
     p.perfectGuesses = 0;
+    p.hpEliminated = false;
   }
   refreshDeadline(room);
 
@@ -472,10 +516,14 @@ p.guessMultiplier = 1;
       p.totalScore = 0;
       p.guessMultiplier = 1;
       p.frozenUntil = null;
+      p.spells = emptySpellCounts();
+      p.casePity = 0;
+      p.lastCaseItem = null;
       p.caseOpenedRound = 0;
       p.roundsScored = 0;
       p.bestDistanceKm = null;
       p.perfectGuesses = 0;
+      p.hpEliminated = false;
     }
   }
 
@@ -492,6 +540,9 @@ p.guessMultiplier = 1;
     room.historyRecorded = false;
     room.seedCursor = 0;
     room.kickVotes = {};
+    room.turnBump = 0;
+    room.liveCase = null;
+    room.openedCases = {};
     room.targets[0] = nextLocation(room, roomMapId(room));
     resetRoundPlayers(room);
     systemMessage(room, "HP match started — round 1");
@@ -585,15 +636,20 @@ export function finishGame(room: Room): void {
   recordFinishedGame(room);
 }
 
-export function recordGuess(room: Room, guesserId: string, at: LatLng): boolean {
+export function recordGuess(
+  room: Room,
+  guesserId: string,
+  at: LatLng,
+  ignoreFreeze = false,
+): boolean {
   if (room.phase !== "finding") return false;
   const targetId = currentTargetId(room);
   if (!targetId || guesserId === targetId) return false;
   const guesser = findPlayer(room, guesserId);
   const target = findPlayer(room, targetId);
   if (!guesser || guesser.spectator || !target || !target.hiding) return false;
-  // A FREEZE spell blocks the guess outright; the client shows a countdown.
-  if (isFrozen(guesser)) return false;
+  // A FREEZE spell blocks manual confirmation; timer expiry scores pre-placed pins.
+  if (!ignoreFreeze && isFrozen(guesser)) return false;
   // One guess per turn. Without this a player could re-submit and overwrite a
   // bad guess with a better one after watching the live pins — solo already
   // had this guard, classic did not.
@@ -614,7 +670,8 @@ export function recordLivePin(room: Room, guesserId: string, at: LatLng): boolea
   if (!guesser || guesser.spectator) return false;
 
   // HP mode: use sentinel "hp" as targetId for live pins
-  if (room.settings.gameMode === "hp") {
+  if (room.mode === "hp") {
+    if (guesser.hp <= 0) return false;
     const soloKey = "solo-" + room.currentRound;
     if (guesser.guesses[soloKey]) return false; // already guessed
     guesser.livePin = { targetId: "hp", lat: at.lat, lng: at.lng };
@@ -641,7 +698,8 @@ export function recordLiveView(
 
   // HP mode: all players guess a shared anonymous location.
   // Store the view without requiring a target player.
-  if (room.settings.gameMode === "hp") {
+  if (room.mode === "hp") {
+    if (guesser.hp <= 0) return false;
     // Only store view for players who haven't guessed yet (still active hunters).
     const soloKey = "solo-" + room.currentRound;
     if (guesser.guesses[soloKey]) return false; // already guessed, no need to sync
@@ -673,11 +731,10 @@ export function recordLiveView(
 
 export function expectedGuessers(room: Room): Player[] {
   const targetId = currentTargetId(room);
-  const orderSet = new Set(room.order);
   const result: Player[] = [];
   for (let i = 0; i < room.players.length; i++) {
     const p = room.players[i];
-    if (p.connected && orderSet.has(p.id) && p.id !== targetId) {
+    if (p.connected && !p.spectator && p.id !== targetId) {
       result.push(p);
     }
   }
@@ -726,6 +783,10 @@ export function scoreRound(room: Room): boolean {
     });
     pushRoundHistory(room, target.name, target.emoji, target.hiding, guesses);
   }
+  room.liveCase = null;
+  for (let i = 0; i < room.players.length; i++) {
+    room.players[i].frozenUntil = null;
+  }
   room.phase = "results";
   refreshDeadline(room);
   return true;
@@ -736,6 +797,10 @@ export function nextRound(room: Room): boolean {
 
   // A case belongs to one turn; drop it as soon as the turn ends.
   room.liveCase = null;
+  room.openedCases = {};
+  for (let i = 0; i < room.players.length; i++) {
+    room.players[i].frozenUntil = null;
+  }
 
   if (room.currentRound + 1 >= room.order.length) {
     const currentCycle = room.cycleCount || 1;
@@ -774,12 +839,14 @@ export function returnToLobby(room: Room, announce = true): boolean {
   room.phase = "lobby";
   room.mode = "multiplayer";
   room.liveCase = null;
+  room.openedCases = {};
   // A new game starts from the lobby, so the previous game's log and its
   // "already recorded" flag must not leak into it.
   room.roundHistory = [];
   room.historyRecorded = false;
   room.seedCursor = 0;
   room.kickVotes = {};
+  room.turnBump = 0;
   if (connectedPlayers(room).length < 2) {
     room.settings.gameMode = "classic";
   }
@@ -796,15 +863,19 @@ export function returnToLobby(room: Room, announce = true): boolean {
     p.livePin = null;
     p.liveView = null;
     p.totalScore = 0;
-p.hp = 10000;
-p.guessMultiplier = 1;
+    p.hp = 10000;
+    p.guessMultiplier = 1;
     p.frozenUntil = null;
+    p.spells = emptySpellCounts();
+    p.casePity = 0;
+    p.lastCaseItem = null;
     // Must reset here too, or the first turn of the next game in this room is
     // blocked by a stale "case already opened" latch.
     p.caseOpenedRound = 0;
     p.roundsScored = 0;
     p.bestDistanceKm = null;
     p.perfectGuesses = 0;
+    p.hpEliminated = false;
   }
   // Late joiners were only watching; the lobby is where they get a real seat.
   seatSpectators(room);
@@ -864,7 +935,8 @@ export function voteKick(
   if (voterId === targetId) return null;
   const voter = findPlayer(room, voterId);
   const target = findPlayer(room, targetId);
-  if (!voter || !target || !target.connected) return null;
+  if (!voter || !voter.connected || voter.spectator) return null;
+  if (!target) return null;
   // The host cannot be voted out: that would leave the room without the one
   // player who can advance phases.
   if (target.isGameMaster) return null;
@@ -891,7 +963,15 @@ export function voteKick(
 export function kickTally(room: Room, targetId: string): number {
   const votes = room.kickVotes?.[targetId];
   if (!votes || votes.length === 0) return 0;
-  return votes.length + (votes.includes(room.gameMasterId) ? 1 : 0);
+  const activeIds = new Set(connectedPlayers(room).map((p) => p.id));
+  let tally = 0;
+  for (let i = 0; i < votes.length; i++) {
+    const voterId = votes[i];
+    if (activeIds.has(voterId)) {
+      tally += voterId === room.gameMasterId ? 2 : 1;
+    }
+  }
+  return tally;
 }
 
 /** Clear a kick tally (after a successful kick, or when the target leaves). */
@@ -918,10 +998,14 @@ export function seatSpectators(room: Room): number {
       p.hp = 10000;
       p.guessMultiplier = 1;
       p.frozenUntil = null;
+      p.spells = emptySpellCounts();
+      p.casePity = 0;
+      p.lastCaseItem = null;
       p.caseOpenedRound = 0;
       p.roundsScored = 0;
       p.bestDistanceKm = null;
       p.perfectGuesses = 0;
+      p.hpEliminated = false;
       seated++;
     }
   }
@@ -942,6 +1026,9 @@ export function startSolo(room: Room): boolean {
   room.roundHistory = [];
   room.historyRecorded = false;
   room.seedCursor = 0;
+  room.turnBump = 0;
+  room.liveCase = null;
+  room.openedCases = {};
   room.targets = [nextLocation(room, roomMapId(room))];
   for (let i = 0; i < room.players.length; i++) {
     const p = room.players[i];
@@ -951,12 +1038,17 @@ export function startSolo(room: Room): boolean {
     p.livePin = null;
     p.liveView = null;
     p.totalScore = 0;
-p.hp = 10000;
+    p.hp = 10000;
+    p.guessMultiplier = 1;
     p.frozenUntil = null;
+    p.spells = emptySpellCounts();
+    p.casePity = 0;
+    p.lastCaseItem = null;
     p.caseOpenedRound = 0;
     p.roundsScored = 0;
     p.bestDistanceKm = null;
     p.perfectGuesses = 0;
+    p.hpEliminated = false;
   }
   refreshDeadline(room);
   return true;
@@ -967,14 +1059,20 @@ export function soloTarget(room: Room): Location | null {
   return room.targets[room.currentRound] ?? null;
 }
 
-export function recordSoloGuess(room: Room, playerId: string, at: LatLng): boolean {
+export function recordSoloGuess(
+  room: Room,
+  playerId: string,
+  at: LatLng,
+  ignoreFreeze = false,
+): boolean {
   if (!isServerPicked(room) || room.phase !== "finding") return false;
   const target = room.targets[room.currentRound];
   if (!target) return false;
   const player = findPlayer(room, playerId);
   if (!player || player.spectator) return false;
-  // A FREEZE spell blocks the guess outright; the client shows a countdown.
-  if (isFrozen(player)) return false;
+  if (room.mode === "hp" && player.hp <= 0) return false;
+  // A FREEZE spell blocks manual confirmation; timer expiry scores pre-placed pins.
+  if (!ignoreFreeze && isFrozen(player)) return false;
   // One guess per player per round. Without this a player could re-submit and
   // overwrite a bad guess with a better one after seeing the results.
   if (player.guesses[soloTargetKey(room.currentRound)]) return false;
@@ -1020,7 +1118,9 @@ export function soloGuess(room: Room, playerId: string) {
  */
 export function allServerPickedGuessed(room: Room): boolean {
   if (!isServerPicked(room)) return false;
-  const connected = connectedPlayers(room);
+  const connected = connectedPlayers(room).filter(
+    (p) => room.mode !== "hp" || p.hp > 0,
+  );
   if (connected.length === 0) return false;
   const key = soloTargetKey(room.currentRound);
   for (let i = 0; i < connected.length; i++) {
@@ -1041,45 +1141,68 @@ export function allServerPickedGuessed(room: Room): boolean {
  */
 export function scoreSoloRound(room: Room, playerId: string, force = false): boolean {
   if (!isServerPicked(room) || room.phase !== "finding") return false;
+  const key = soloTargetKey(room.currentRound);
   const player = findPlayer(room, playerId);
-  const g = player?.guesses[soloTargetKey(room.currentRound)];
+  const g = player?.guesses[key];
   if (!player || !g) return false;
   if (room.mode === "hp") {
-    const connected = connectedPlayers(room);
+    const connected = connectedPlayers(room).filter((p) => p.hp > 0);
     if (!force) {
       for (let i = 0; i < connected.length; i++) {
-        const guess = connected[i].guesses[soloTargetKey(room.currentRound)];
+        const guess = connected[i].guesses[key];
         if (!guess) return false;
       }
     }
-    const guessers = connected.filter(
-      (p) => p.guesses[soloTargetKey(room.currentRound)],
+    // Include every seated player who locked in a guess this round, even if
+    // their socket momentarily dropped before the last guesser finished.
+    const guessers = room.players.filter(
+      (p) => !p.spectator && Boolean(p.guesses[key]),
     );
     if (guessers.length === 0) return false;
     let top = guessers[0];
     for (let i = 1; i < guessers.length; i++) {
       const candidate = guessers[i];
-      const topGuess = top.guesses[soloTargetKey(room.currentRound)];
-      const candidateGuess = candidate.guesses[soloTargetKey(room.currentRound)];
-      if (candidateGuess && topGuess && candidateGuess.points > topGuess.points) {
+      const topGuess = top.guesses[key];
+      const candidateGuess = candidate.guesses[key];
+      if (
+        candidateGuess &&
+        topGuess &&
+        (candidateGuess.points > topGuess.points ||
+          (candidateGuess.points === topGuess.points &&
+            candidateGuess.distanceKm < topGuess.distanceKm))
+      ) {
         top = candidate;
       }
     }
-    const topGuess = top.guesses[soloTargetKey(room.currentRound)];
+    const topGuess = top.guesses[key];
     const multiplier = top.guessMultiplier ?? 1;
     for (let i = 0; i < guessers.length; i++) {
       const current = guessers[i];
-      const guess = current.guesses[soloTargetKey(room.currentRound)];
+      const guess = current.guesses[key];
       if (!guess || !topGuess) continue;
       current.totalScore += guess.points;
       tallyGuess(current, guess);
       guess.appliedMultiplier = multiplier;
-      if (current.id !== top.id) {
+      const isExactTieWithTop =
+        guess.points === topGuess.points &&
+        Math.abs(guess.distanceKm - topGuess.distanceKm) <= 1e-9;
+      if (!isExactTieWithTop) {
         guess.damage = Math.max(0, Math.floor((topGuess.points - guess.points) * multiplier));
         current.hp = Math.max(0, current.hp - guess.damage);
       } else {
         guess.damage = 0;
-        top.guessMultiplier += 0.5;
+        current.guessMultiplier += 0.5;
+      }
+    }
+    // Forced scoring (timer expiry / skip): seated players who failed to lock a
+    // guess earn 0 points and take full damage against the top guess, preventing
+    // an AFK or disconnected player from staying invincible at 10,000 HP.
+    if (force && topGuess) {
+      const missedDamage = Math.max(0, Math.floor(topGuess.points * multiplier));
+      for (let i = 0; i < room.players.length; i++) {
+        const seated = room.players[i];
+        if (seated.spectator || seated.hp <= 0 || seated.guesses[key]) continue;
+        seated.hp = Math.max(0, seated.hp - missedDamage);
       }
     }
   } else {
@@ -1122,6 +1245,10 @@ export function scoreSoloRound(room: Room, playerId: string, force = false): boo
     );
   }
 
+  room.liveCase = null;
+  for (let i = 0; i < room.players.length; i++) {
+    room.players[i].frozenUntil = null;
+  }
   room.phase = "results";
   refreshDeadline(room);
   return true;
@@ -1132,14 +1259,35 @@ export function scoreSoloRound(room: Room, playerId: string, force = false): boo
  * damage, so a match could otherwise run forever. Cap it at the configured
  * round count and let the final standings break the tie.
  */
-const HP_MAX_ROUNDS = 20;
+export const HP_MAX_ROUNDS = 20;
 
 export function nextSoloRound(room: Room): boolean {
   if (!isServerPicked(room) || room.phase !== "results") return false;
   room.liveCase = null;
-  if (room.mode === "hp" && room.players.some((p) => p.hp <= 0)) {
-    finishGame(room);
-    return true;
+  room.openedCases = {};
+  for (let i = 0; i < room.players.length; i++) {
+    room.players[i].frozenUntil = null;
+  }
+  if (room.mode === "hp") {
+    const liveActive = room.players.filter(
+      (p) => !p.spectator && !p.hpEliminated && p.connected,
+    );
+    const eliminated =
+      liveActive.length >= 2
+        ? liveActive.some((p) => p.hp <= 0)
+        : room.players.some((p) => !p.spectator && !p.hpEliminated && p.hp <= 0);
+    if (eliminated) {
+      finishGame(room);
+      return true;
+    }
+    // Anyone already at 0 HP while offline is now out for the rest of this match,
+    // so reconnecting later lets them spectate without prematurely ending the duel.
+    for (let i = 0; i < room.players.length; i++) {
+      const p = room.players[i];
+      if (!p.spectator && p.hp <= 0) {
+        p.hpEliminated = true;
+      }
+    }
   }
   if (room.mode === "hp" && room.currentRound + 1 >= HP_MAX_ROUNDS) {
     finishGame(room);
@@ -1178,17 +1326,17 @@ export function nextSoloRound(room: Room): boolean {
  */
 function confirmLivePins(room: Room): void {
   if (room.phase !== "finding") return;
-  const connected = connectedPlayers(room);
   const serverPicked = isServerPicked(room);
   const targetId = serverPicked ? null : currentTargetId(room);
-  for (let i = 0; i < connected.length; i++) {
-    const player = connected[i];
+  for (let i = 0; i < room.players.length; i++) {
+    const player = room.players[i];
+    if (player.spectator) continue;
     const pin = player.livePin;
     if (!pin) continue;
     if (serverPicked) {
-      recordSoloGuess(room, player.id, pin);
+      recordSoloGuess(room, player.id, pin, true);
     } else if (targetId && pin.targetId === targetId) {
-      recordGuess(room, player.id, pin);
+      recordGuess(room, player.id, pin, true);
     }
   }
 }
@@ -1238,10 +1386,27 @@ export function tickPhase(room: Room, now: number = Date.now()): boolean {
       // had not guessed, scoreSoloRound returned false and the entire round was
       // skipped — no points and no damage for anyone.
       const key = soloTargetKey(room.currentRound);
-      const connected = connectedPlayers(room);
-      const anyGuesser = connected.find((p) => p.guesses[key]);
+      const anyGuesser = room.players.find(
+        (p) => !p.spectator && Boolean(p.guesses[key]),
+      );
       if (anyGuesser && scoreSoloRound(room, anyGuesser.id, true)) {
         return true;
+      }
+      const target = room.targets[room.currentRound];
+      if (target) {
+        pushRoundHistory(
+          room,
+          getCountryName(target.lat, target.lng) ?? "Mystery location",
+          DEFAULT_EMOJI,
+          target,
+          [],
+        );
+      }
+      room.liveCase = null;
+      for (let i = 0; i < room.players.length; i++) {
+        room.players[i].frozenUntil = null;
+        room.players[i].livePin = null;
+        room.players[i].liveView = null;
       }
       room.phase = "results";
       refreshDeadline(room);
@@ -1249,6 +1414,12 @@ export function tickPhase(room: Room, now: number = Date.now()): boolean {
     }
     // Classic: score the round with the guesses that came in.
     if (!scoreRound(room)) {
+      room.liveCase = null;
+      for (let i = 0; i < room.players.length; i++) {
+        room.players[i].frozenUntil = null;
+        room.players[i].livePin = null;
+        room.players[i].liveView = null;
+      }
       room.phase = "results";
       refreshDeadline(room);
     }

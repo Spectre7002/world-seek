@@ -219,6 +219,28 @@ export function getLocations(mapId: MapId): Location[] {
  */
 const poolBoundsCache = new Map<MapId, RegionBounds | null>();
 
+function poolLongitudeSpan(lngs: number[]): { west: number; east: number } {
+  if (lngs.length === 0) return { west: -180, east: 180 };
+  const sorted = [...lngs].sort((a, b) => a - b);
+  const first = sorted[0];
+  const last = sorted[sorted.length - 1];
+  if (last - first <= 180) {
+    return { west: first, east: last };
+  }
+  let bestGap = first + 360 - last;
+  let west = first;
+  let east = last;
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const gap = sorted[i + 1] - sorted[i];
+    if (gap > bestGap) {
+      bestGap = gap;
+      west = sorted[i + 1];
+      east = sorted[i];
+    }
+  }
+  return { west, east };
+}
+
 export function getPoolBounds(mapId: MapId): RegionBounds | null {
   if (poolBoundsCache.has(mapId)) return poolBoundsCache.get(mapId) ?? null;
   // Check the file itself, not `getLocations`: that helper substitutes the New
@@ -230,14 +252,13 @@ export function getPoolBounds(mapId: MapId): RegionBounds | null {
   if (pool.length > 0) {
     let north = -90;
     let south = 90;
-    let east = -180;
-    let west = 180;
+    const lngs: number[] = [];
     for (const location of pool) {
       if (location.lat > north) north = location.lat;
       if (location.lat < south) south = location.lat;
-      if (location.lng > east) east = location.lng;
-      if (location.lng < west) west = location.lng;
+      lngs.push(location.lng);
     }
+    const { west, east } = poolLongitudeSpan(lngs);
     bounds = { north, south, east, west };
   }
   poolBoundsCache.set(mapId, bounds);
@@ -288,6 +309,7 @@ export function pickLocation(
  * the global nearest, then stops.
  */
 const SPATIAL_CELL_DEG = 2;
+const SPATIAL_NUM_COLS = 360 / SPATIAL_CELL_DEG; // 180 columns covering [-180, 180)
 const KM_PER_DEG_LAT = 111;
 /** Pools smaller than this are cheap enough to scan linearly. */
 const SPATIAL_INDEX_MIN_POOL = 1024;
@@ -301,8 +323,13 @@ interface SpatialIndex {
 // index, and a cache hit reuses the one already built.
 let globalIndex: SpatialIndex | null = null;
 
+function colIndex(lng: number): number {
+  const wrapped = ((((lng + 180) % 360) + 360) % 360);
+  return Math.min(SPATIAL_NUM_COLS - 1, Math.floor(wrapped / SPATIAL_CELL_DEG));
+}
+
 function cellKey(lat: number, lng: number): string {
-  return Math.floor(lat / SPATIAL_CELL_DEG) + ":" + Math.floor(lng / SPATIAL_CELL_DEG);
+  return Math.floor(lat / SPATIAL_CELL_DEG) + ":" + colIndex(lng);
 }
 
 function buildSpatialIndex(pool: Location[]): SpatialIndex {
@@ -322,33 +349,43 @@ function buildSpatialIndex(pool: Location[]): SpatialIndex {
 }
 
 function nearestFromIndex(index: SpatialIndex, lat: number, lng: number): Location | null {
-  const cosLat = Math.max(0.01, Math.cos((lat * Math.PI) / 180));
   let radiusKm = 25;
   // A sparse pool may need several expansions before a cell has anything in it.
   for (let attempt = 0; attempt < 12; attempt++) {
     const dLat = radiusKm / KM_PER_DEG_LAT;
-    const dLng = Math.min(180, radiusKm / (KM_PER_DEG_LAT * cosLat));
-    const minRow = Math.floor((lat - dLat) / SPATIAL_CELL_DEG);
-    const maxRow = Math.floor((lat + dLat) / SPATIAL_CELL_DEG);
-    const minCol = Math.floor((lng - dLng) / SPATIAL_CELL_DEG);
-    const maxCol = Math.floor((lng + dLng) / SPATIAL_CELL_DEG);
+    // Use the poleward edge of the latitude window so high-latitude queries
+    // never underestimate the longitude span needed to cover `radiusKm`.
+    const maxAbsLat = Math.min(89.5, Math.abs(lat) + dLat);
+    const minCosLat = Math.max(0.01, Math.cos((maxAbsLat * Math.PI) / 180));
+    const dLng = maxAbsLat >= 89 ? 180 : Math.min(180, radiusKm / (KM_PER_DEG_LAT * minCosLat));
+    const minRow = Math.floor(Math.max(-90, lat - dLat) / SPATIAL_CELL_DEG);
+    const maxRow = Math.floor(Math.min(90, lat + dLat) / SPATIAL_CELL_DEG);
+
+    const fullGlobeCols = dLng >= 179;
+    const startCol = fullGlobeCols ? 0 : colIndex(lng - dLng);
+    const endCol = fullGlobeCols ? SPATIAL_NUM_COLS - 1 : colIndex(lng + dLng);
+
     let best: Location | null = null;
     let bestDistance = Number.POSITIVE_INFINITY;
     for (let row = minRow; row <= maxRow; row++) {
-      for (let col = minCol; col <= maxCol; col++) {
+      let col = startCol;
+      for (let guard = 0; guard < SPATIAL_NUM_COLS; guard++) {
         const bucket = index.cells.get(row + ":" + col);
-        if (!bucket) continue;
-        for (const location of bucket) {
-          const distance = distanceKm(location, lat, lng);
-          if (distance < bestDistance) {
-            best = location;
-            bestDistance = distance;
+        if (bucket) {
+          for (const location of bucket) {
+            const distance = distanceKm(location, lat, lng);
+            if (distance < bestDistance) {
+              best = location;
+              bestDistance = distance;
+            }
           }
         }
+        if (col === endCol) break;
+        col = (col + 1) % SPATIAL_NUM_COLS;
       }
     }
-    // The box spans ±radiusKm, so any point outside it is at least radiusKm
-    // away — a candidate closer than that is therefore the global nearest.
+    // The wrapped box covers every point within radiusKm, so a hit inside
+    // radiusKm is provably the global nearest.
     if (best && bestDistance <= radiusKm) return best;
     radiusKm *= 2;
   }
@@ -386,5 +423,5 @@ function distanceKm(a: Location, lat: number, lng: number): number {
   const h =
     Math.sin(dLat / 2) ** 2 +
     Math.sin(dLng / 2) ** 2 * Math.cos(lat1) * Math.cos(lat2);
-  return 2 * earthRadius * Math.asin(Math.sqrt(h));
+  return 2 * earthRadius * Math.asin(Math.min(1, Math.sqrt(h)));
 }

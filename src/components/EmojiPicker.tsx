@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { EMOJIS, emojiUrl } from "@/shared/emojis";
 import { useLanguage } from "@/lib/language";
 
@@ -15,8 +15,10 @@ export default function EmojiPicker(props: Props) {
   const value = props.value;
   const onChange = props.onChange;
   const taken = props.taken;
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
 
-  const takenSet = new Set(taken || []);
+  const takenSet = useMemo(() => new Set(taken || []), [taken]);
 
   useEffect(
     function () {
@@ -28,10 +30,10 @@ export default function EmojiPicker(props: Props) {
       }
 
       if ((!value || takenSet.has(value)) && available.length > 0) {
-        onChange(available[0].id);
+        onChangeRef.current(available[0].id);
       }
     },
-    [value, taken]
+    [value, takenSet]
   );
 
   return (

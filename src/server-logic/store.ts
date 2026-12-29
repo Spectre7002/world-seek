@@ -44,7 +44,10 @@ const emptySince = new Map<string, number>();
  * number of rooms removed. Called on an interval so closed tabs / abandoned
  * games can't leak memory indefinitely.
  */
-export function sweepIdleRooms(ttlMs: number): number {
+export function sweepIdleRooms(
+  ttlMs: number,
+  onDrop?: (code: string) => void,
+): number {
   const now = Date.now();
   let dropped = 0;
   for (const [key, room] of rooms) {
@@ -60,6 +63,7 @@ export function sweepIdleRooms(ttlMs: number): number {
       rooms.delete(key);
       chatHistory.delete(key);
       emptySince.delete(key);
+      onDrop?.(room.code);
       dropped++;
     }
   }

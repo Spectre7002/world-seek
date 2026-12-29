@@ -6,9 +6,10 @@ import { EARTHY_MAP_STYLE } from "@/lib/mapStyle";
 import { createImageMarker, type ImageMarker } from "@/lib/ImageMarkerOverlay";
 import { playSfx } from "@/lib/sfx";
 import { useLanguage } from "@/lib/language";
-import { computeScore, formatDistance, haversineKm } from "@/shared/scoring";
-import { spellScoreRange, type SpellId } from "@/shared/spells";
-import type { LatLng, RegionBounds, Settings } from "@/shared/types";
+import { blockLinkEvent, observeNeutralizeMapLinks } from "@/lib/neutralizeMapLinks";
+import { formatDistance, haversineKm } from "@/shared/scoring";
+import type { SpellId } from "@/shared/spells";
+import type { LatLng, RegionBounds, SpellEffect } from "@/shared/types";
 import SpellIcon from "./SpellIcon";
 
 // The world-overview the guess map opens on (and returns to each new round).
@@ -21,20 +22,10 @@ const SCRY_RADIUS_PX = 90;
 const ARROW_PATH =
   "M 0 -2.5 A 2.5 2.5 0 1 0 0 2.5 A 2.5 2.5 0 1 0 0 -2.5 Z " +
   "M -2.5 -1.5 L -2.5 -30 L -7 -30 L 0 -52 L 7 -30 L 2.5 -30 L 2.5 -1.5 Z";
-// ARROW palette: a deeper violet so the spell reads darker on the map.
-const ARROW_FILL = "#7e22ce";
-const ARROW_STROKE = "#c4b5fd";
-const ARROW_GLOW = "#7e22ce";
-
-function bearingDegrees(from: LatLng, to: LatLng): number {
-  const toRad = (deg: number) => (deg * Math.PI) / 180;
-  const lat1 = toRad(from.lat);
-  const lat2 = toRad(to.lat);
-  const dLng = toRad(to.lng - from.lng);
-  const y = Math.sin(dLng) * Math.cos(lat2);
-  const x = Math.cos(lat1) * Math.sin(lat2) - Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLng);
-  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
-}
+// ARROW palette: warm cartographic brass to match the instrument HUD.
+const ARROW_FILL = "#d99b38";
+const ARROW_STROKE = "#f6d58e";
+const ARROW_GLOW = "#d99b38";
 
 interface SpellBadge {
   id: number;
@@ -47,25 +38,26 @@ interface SpellBadge {
   hit?: boolean;
 }
 
-/** HEATMAP: a 3x3 grid of cells, each scored by how close the target is. */
-const HEATMAP_CELLS = 3;
-const HEATMAP_SPAN_DEG = 60;
-const HEATMAP_COLORS = ["#ef4444", "#f97316", "#eab308", "#22c55e"];
+/** HEATMAP palette ordered from cold (0) to warmest (3). */
+const HEATMAP_PALETTE = ["#3b82f6", "#eab308", "#f97316", "#ef4444"] as const;
 
 export interface MapMarker extends LatLng {
   id?: string; // stable identity -> reconciled in place (no flicker) on rapid updates
+  kind?: "emoji" | "flag"; // "flag" renders a GeoGuessr-style checkered finish flag pin
   icon?: string; // emoji id -> rendered as an <img> overlay (animates GIFs)
-  size?: number; // px footprint for an emoji icon
-  color?: string; // hex for a colored dot; omit for a default pin (ignored if icon set)
+  size?: number; // px footprint for an emoji/flag pin
+  color?: string; // hex for a colored dot/rim; omit for a default pin
   opacity?: number; // 0..1 (e.g. a tentative, un-confirmed live pin)
   label?: string; // short text shown on the marker
   title?: string; // hover tooltip
+  zIndex?: number;
 }
 
 export interface MapLine {
   from: LatLng;
   to: LatLng;
   color?: string;
+  dashed?: boolean;
 }
 
 interface Props {
@@ -79,6 +71,8 @@ interface Props {
   markers?: MapMarker[];
   lines?: MapLine[];
   fitToContent?: boolean;
+  /** Optional custom padding for fitToContent (e.g. extra bottom room for floating results card). */
+  fitPadding?: number | google.maps.Padding;
   /** Overlay the blue Street View coverage layer (zoom in to see the streets). */
   coverage?: boolean;
   /**
@@ -93,11 +87,12 @@ interface Props {
   caseHint?: any;
   /** Currently selected spell: the next map click casts it instead of placing a pin. */
   spell?: SpellId | null;
-  /** Correct answer, used by all four spell mechanics. */
-  spellTarget?: LatLng | null;
-  /** Scoring settings for OMEN's points estimate. */
-  scoreSettings?: Pick<Settings, "maxPoints" | "scoreScaleKm">;
-  onSpellUsed?: (spell: SpellId) => void;
+  /** Server-side map spell caster; resolves with the computed effect once the charge is spent. */
+  onCastSpell?: (
+    spell: SpellId,
+    at: LatLng,
+    radiusMeters?: number,
+  ) => Promise<SpellEffect | null>;
 }
 
 // Кэш для файлов геоданных
@@ -245,17 +240,25 @@ function pointInRing(pt: [number, number], ring: number[][]): boolean {
   return inside;
 }
 
+function polygonContainsPoint(rings: any, pt: [number, number]): boolean {
+  if (!Array.isArray(rings) || !rings[0]) return false;
+  const [outer, ...holes] = rings;
+  return (
+    pointInRing(pt, outer) &&
+    !holes.some((hole: any) => Array.isArray(hole) && pointInRing(pt, hole))
+  );
+}
+
 function featureContainsCoords(feature: any, lat: number, lng: number): boolean {
   if (!feature || !feature.geometry) return false;
   const geom = feature.geometry;
   const pt: [number, number] = [lng, lat];
 
   if (geom.type === "Polygon") {
-    if (!geom.coordinates || !geom.coordinates[0]) return false;
-    return pointInRing(pt, geom.coordinates[0]);
+    return polygonContainsPoint(geom.coordinates, pt);
   } else if (geom.type === "MultiPolygon") {
-    if (!geom.coordinates) return false;
-    return geom.coordinates.some((poly: any) => poly && poly[0] && pointInRing(pt, poly[0]));
+    if (!Array.isArray(geom.coordinates)) return false;
+    return geom.coordinates.some((poly: any) => polygonContainsPoint(poly, pt));
   }
   return false;
 }
@@ -268,15 +271,14 @@ export default function MapPicker({
   markers,
   lines,
   fitToContent,
+  fitPadding,
   coverage,
   resetViewKey,
   className,
   restriction,
   caseHint,
   spell,
-  spellTarget,
-  scoreSettings,
-  onSpellUsed,
+  onCastSpell,
 }: Props) {
   const { t } = useLanguage();
   const ref = useRef<HTMLDivElement>(null);
@@ -294,12 +296,9 @@ export default function MapPicker({
   onDragRef.current = onDrag;
   const spellRef = useRef(spell);
   spellRef.current = spell;
-  const spellTargetRef = useRef(spellTarget);
-  spellTargetRef.current = spellTarget;
-  const scoreSettingsRef = useRef(scoreSettings);
-  scoreSettingsRef.current = scoreSettings;
-  const onSpellUsedRef = useRef(onSpellUsed);
-  onSpellUsedRef.current = onSpellUsed;
+  const onCastSpellRef = useRef(onCastSpell);
+  onCastSpellRef.current = onCastSpell;
+  const castingSpellRef = useRef(false);
   const tRef = useRef(t);
   tRef.current = t;
   const overlayRef = useRef<google.maps.OverlayView | null>(null);
@@ -320,6 +319,8 @@ export default function MapPicker({
     tone: "good" | "bad" | "info";
   } | null>(null);
   const [ready, setReady] = useState(false);
+
+  useEffect(() => observeNeutralizeMapLinks(ref.current), []);
 
   function commitPin(p: LatLng, zoom: number) {
     playSfx("/click-2.mp3");
@@ -356,8 +357,8 @@ export default function MapPicker({
         if (!center) return;
         const point = { lat: center.lat(), lng: center.lng() };
         const active = spellRef.current;
-        if (active && spellTargetRef.current) {
-          if (castSpell(active, point)) onSpellUsedRef.current?.(active);
+        if (active && onCastSpellRef.current) {
+          void triggerSpellCastRef.current(active, point);
           return;
         }
         if (onChangeRef.current) commitPin(point, map.getZoom() ?? 2);
@@ -399,117 +400,92 @@ export default function MapPicker({
     );
   }
 
-  /** Casts one spell at a map point. Returns false when it cannot be drawn. */
-  function castSpell(active: SpellId, p: LatLng): boolean {
+  /** Renders a server-evaluated spell effect onto the map. */
+  function renderSpellEffect(effect: SpellEffect): void {
     const map = mapRef.current;
-    const target = spellTargetRef.current;
-    if (!map || !target || typeof google === "undefined") return false;
+    if (!map || typeof google === "undefined") return;
+    const projection = overlayRef.current?.getProjection();
 
-    if (active === "scry") {
-      const center = new google.maps.LatLng(p.lat, p.lng);
-      const projection = overlayRef.current?.getProjection();
+    if (effect.kind === "scry") {
+      const center = new google.maps.LatLng(effect.at.lat, effect.at.lng);
       const point = projection?.fromLatLngToContainerPixel(center);
-      const radiusMeters = scryRadiusMeters(center);
-      if (!point || radiusMeters === null) return false;
-      const hit = haversineKm(p, target) * 1000 <= radiusMeters;
-      // Geographic circle: fixed ground radius, so it scales with zoom and
-      // stays anchored to the cast point.
       const circle = new google.maps.Circle({
         map,
         center,
-        radius: radiusMeters,
-        fillColor: hit ? "#22c55e" : "#ef4444",
+        radius: effect.radiusMeters,
+        fillColor: effect.hit ? "#22c55e" : "#ef4444",
         fillOpacity: 0.16,
-        strokeColor: hit ? "#22c55e" : "#ef4444",
+        strokeColor: effect.hit ? "#22c55e" : "#ef4444",
         strokeOpacity: 0.95,
         strokeWeight: 2,
         clickable: false,
       });
       spellShapesRef.current.push(circle);
-      addBadge({ kind: "scry", lat: p.lat, lng: p.lng, x: point.x, y: point.y, hit });
-      setSpellMessage({
-        text: hit
-          ? tRef.current("Target inside the circle")
-          : tRef.current("Target outside the circle"),
-        tone: hit ? "good" : "bad",
-      });
-      return true;
-    }
-
-    if (active === "compass") {
-      // Bearing only: a text readout, no arrow drawn on the map. The point of
-      // the spell is that it costs less than ARROW but gives no direction line.
-      const bearing = bearingDegrees(p, target);
-      const point = overlayRef.current
-        ?.getProjection()
-        ?.fromLatLngToContainerPixel(new google.maps.LatLng(p.lat, p.lng));
-      if (!point) return false;
-      addBadge({
-        kind: "compass",
-        lat: p.lat,
-        lng: p.lng,
-        x: point.x,
-        y: point.y,
-        text: `${Math.round(bearing)}°`,
-      });
-      setSpellMessage({
-        text: `${tRef.current("Azimuth")}: ${Math.round(bearing)}°`,
-        tone: "info",
-      });
-      return true;
-    }
-
-    if (active === "heatmap") {
-      // A 3x3 grid centred on the click. Each cell is tinted by how close the
-      // target is to that cell's centre, so the player learns a direction
-      // without being handed a distance.
-      const span = HEATMAP_SPAN_DEG;
-      const step = span / HEATMAP_CELLS;
-      const originLat = p.lat - span / 2;
-      const originLng = p.lng - span / 2;
-      let best = { row: 0, col: 0, distance: Infinity };
-      for (let row = 0; row < HEATMAP_CELLS; row++) {
-        for (let col = 0; col < HEATMAP_CELLS; col++) {
-          const cellLat = originLat + step * (row + 0.5);
-          const cellLng = originLng + step * (col + 0.5);
-          const distance = haversineKm({ lat: cellLat, lng: cellLng }, target);
-          if (distance < best.distance) best = { row, col, distance };
-          const bounds = {
-            north: originLat + step * (row + 1),
-            south: originLat + step * row,
-            east: originLng + step * (col + 1),
-            west: originLng + step * col,
-          };
-          // Warmer = closer. The scale is relative to the grid span so it works
-          // at any latitude without a magic distance threshold.
-          const ratio = Math.min(1, distance / (span * 111));
-          const colorIndex = Math.min(
-            HEATMAP_COLORS.length - 1,
-            Math.floor(ratio * HEATMAP_COLORS.length),
-          );
-          const rect = new google.maps.Rectangle({
-            map,
-            bounds,
-            fillColor: HEATMAP_COLORS[colorIndex],
-            fillOpacity: 0.22,
-            strokeColor: "#0f172a",
-            strokeOpacity: 0.35,
-            strokeWeight: 1,
-            clickable: false,
-          });
-          spellShapesRef.current.push(rect);
-        }
-      }
-      const point = overlayRef.current
-        ?.getProjection()
-        ?.fromLatLngToContainerPixel(new google.maps.LatLng(p.lat, p.lng));
       if (point) {
         addBadge({
-          kind: "heatmap",
-          lat: p.lat,
-          lng: p.lng,
+          kind: "scry",
+          lat: effect.at.lat,
+          lng: effect.at.lng,
           x: point.x,
           y: point.y,
+          hit: effect.hit,
+        });
+      }
+      setSpellMessage({
+        text: effect.hit
+          ? tRef.current("Target inside the circle")
+          : tRef.current("Target outside the circle"),
+        tone: effect.hit ? "good" : "bad",
+      });
+      return;
+    }
+
+    if (effect.kind === "compass") {
+      const point = projection?.fromLatLngToContainerPixel(
+        new google.maps.LatLng(effect.at.lat, effect.at.lng),
+      );
+      if (point) {
+        addBadge({
+          kind: "compass",
+          lat: effect.at.lat,
+          lng: effect.at.lng,
+          x: point.x,
+          y: point.y,
+          text: `${Math.round(effect.bearing)}°`,
+        });
+      }
+      setSpellMessage({
+        text: `${tRef.current("Azimuth")}: ${Math.round(effect.bearing)}°`,
+        tone: "info",
+      });
+      return;
+    }
+
+    if (effect.kind === "heatmap") {
+      for (const cell of effect.cells) {
+        const rect = new google.maps.Rectangle({
+          map,
+          bounds: cell.bounds,
+          fillColor: HEATMAP_PALETTE[cell.heat],
+          fillOpacity: cell.isWarmest ? 0.34 : 0.18,
+          strokeColor: cell.isWarmest ? "#fbbf24" : "#0f172a",
+          strokeOpacity: cell.isWarmest ? 0.95 : 0.38,
+          strokeWeight: cell.isWarmest ? 2.5 : 1,
+          zIndex: cell.isWarmest ? 5 : 1,
+          clickable: false,
+        });
+        spellShapesRef.current.push(rect);
+      }
+      const warmestPoint = projection?.fromLatLngToContainerPixel(
+        new google.maps.LatLng(effect.warmestCenter.lat, effect.warmestCenter.lng),
+      );
+      if (warmestPoint) {
+        addBadge({
+          kind: "heatmap",
+          lat: effect.warmestCenter.lat,
+          lng: effect.warmestCenter.lng,
+          x: warmestPoint.x,
+          y: warmestPoint.y,
           text: tRef.current("Warmest cell"),
         });
       }
@@ -517,14 +493,14 @@ export default function MapPicker({
         text: tRef.current("Warmest cell highlighted"),
         tone: "info",
       });
-      return true;
+      return;
     }
 
-    if (active === "arrow") {
-      const bearing = bearingDegrees(p, target);
+    if (effect.kind === "arrow") {
+      const bearing = effect.bearing;
       const glow = new google.maps.Marker({
         map,
-        position: p,
+        position: effect.at,
         zIndex: 899,
         icon: {
           path: google.maps.SymbolPath.CIRCLE,
@@ -536,7 +512,7 @@ export default function MapPicker({
       });
       const marker = new google.maps.Marker({
         map,
-        position: p,
+        position: effect.at,
         zIndex: 900,
         icon: {
           path: ARROW_PATH,
@@ -588,16 +564,14 @@ export default function MapPicker({
         text: `${tRef.current("Azimuth")}: ${Math.round(bearing)}°`,
         tone: "info",
       });
-      return true;
+      return;
     }
 
-    const distanceKm = haversineKm(p, target);
-
-    if (active === "echo") {
+    if (effect.kind === "echo") {
       const circle = new google.maps.Circle({
         map,
-        center: p,
-        radius: distanceKm * 1000,
+        center: effect.at,
+        radius: effect.distanceKm * 1000,
         fillOpacity: 0,
         strokeColor: "#7c3aed",
         strokeOpacity: 1,
@@ -606,7 +580,7 @@ export default function MapPicker({
       });
       const marker = new google.maps.Marker({
         map,
-        position: p,
+        position: effect.at,
         zIndex: 900,
         icon: {
           path: google.maps.SymbolPath.CIRCLE,
@@ -618,41 +592,71 @@ export default function MapPicker({
         },
       });
       spellShapesRef.current.push(circle, marker);
-      const point = overlayRef.current
-        ?.getProjection()
-        ?.fromLatLngToContainerPixel(new google.maps.LatLng(p.lat, p.lng));
+      const point = projection?.fromLatLngToContainerPixel(
+        new google.maps.LatLng(effect.at.lat, effect.at.lng),
+      );
       if (point) {
         addBadge({
           kind: "echo",
-          lat: p.lat,
-          lng: p.lng,
+          lat: effect.at.lat,
+          lng: effect.at.lng,
           x: point.x,
           y: point.y,
-          text: formatDistance(distanceKm),
+          text: formatDistance(effect.distanceKm),
         });
       }
       setSpellMessage({
-        text: `${tRef.current("Distance")}: ${formatDistance(distanceKm)}`,
+        text: `${tRef.current("Distance")}: ${formatDistance(effect.distanceKm)}`,
         tone: "info",
       });
-      return true;
+      return;
     }
 
-    // OMEN: only a 1000-point bucket, never the exact score.
-    const settings = scoreSettingsRef.current ?? { maxPoints: 5000, scoreScaleKm: 2000 };
-    const range = spellScoreRange(computeScore(distanceKm, settings as Settings));
-    const projection = overlayRef.current?.getProjection();
-    const point = projection?.fromLatLngToContainerPixel(
-      new google.maps.LatLng(p.lat, p.lng),
-    );
-    if (!point) return false;
-    addBadge({ kind: "omen", lat: p.lat, lng: p.lng, x: point.x, y: point.y, text: range });
-    setSpellMessage({
-      text: `${tRef.current("Potential score")}: ${range}`,
-      tone: "info",
-    });
-    return true;
+    if (effect.kind === "omen") {
+      const point = projection?.fromLatLngToContainerPixel(
+        new google.maps.LatLng(effect.at.lat, effect.at.lng),
+      );
+      if (point) {
+        addBadge({
+          kind: "omen",
+          lat: effect.at.lat,
+          lng: effect.at.lng,
+          x: point.x,
+          y: point.y,
+          text: effect.range,
+        });
+      }
+      setSpellMessage({
+        text: `${tRef.current("Potential score")}: ${effect.range}`,
+        tone: "info",
+      });
+    }
   }
+
+  async function triggerSpellCast(active: SpellId, p: LatLng): Promise<void> {
+    if (castingSpellRef.current || !onCastSpellRef.current || typeof google === "undefined") {
+      return;
+    }
+    let radiusMeters: number | undefined;
+    if (active === "scry") {
+      const computed = scryRadiusMeters(new google.maps.LatLng(p.lat, p.lng));
+      if (computed === null) return;
+      radiusMeters = computed;
+    }
+    castingSpellRef.current = true;
+    const generation = spellGenerationRef.current;
+    try {
+      const effect = await onCastSpellRef.current(active, p, radiusMeters);
+      if (effect && generation === spellGenerationRef.current) {
+        renderSpellEffect(effect);
+      }
+    } finally {
+      castingSpellRef.current = false;
+    }
+  }
+
+  const triggerSpellCastRef = useRef(triggerSpellCast);
+  triggerSpellCastRef.current = triggerSpellCast;
 
   // --- init map once ---
   useEffect(() => {
@@ -678,8 +682,8 @@ export default function MapPicker({
         if (!e.latLng) return;
         const point = { lat: e.latLng.lat(), lng: e.latLng.lng() };
         const active = spellRef.current;
-        if (active && spellTargetRef.current) {
-          if (castSpell(active, point)) onSpellUsedRef.current?.(active);
+        if (active && onCastSpellRef.current) {
+          void triggerSpellCastRef.current(active, point);
           return;
         }
         if (onChangeRef.current) {
@@ -691,7 +695,7 @@ export default function MapPicker({
       map.addListener("mousemove", (e: google.maps.MapMouseEvent) => {
         const el = cursorPreviewRef.current;
         const container = ref.current;
-        if (!el || !container || !spellRef.current || !spellTargetRef.current) return;
+        if (!el || !container || !spellRef.current || !onCastSpellRef.current) return;
         const dom = e.domEvent as MouseEvent;
         const rect = container.getBoundingClientRect();
         el.style.left = `${dom.clientX - rect.left}px`;
@@ -1017,6 +1021,8 @@ export default function MapPicker({
         const m = createImageMarker({
           position: value,
           emoji: markerIcon,
+          size: 34,
+          color: "#e5484d",
           draggable: !!onChange,
           zIndex: 1000,
           onDrag: (p) => onDragRef.current?.(p, map.getZoom() ?? 2),
@@ -1049,12 +1055,26 @@ export default function MapPicker({
     const map = mapRef.current;
 
     const build = (m: MapMarker): ImageMarker | google.maps.Marker => {
+      if (m.kind === "flag") {
+        return createImageMarker({
+          position: { lat: m.lat, lng: m.lng },
+          variant: "flag",
+          size: m.size ?? 40,
+          color: m.color,
+          title: m.title,
+          opacity: m.opacity,
+          zIndex: m.zIndex ?? 1200,
+        });
+      }
       if (m.icon) {
         return createImageMarker({
           position: { lat: m.lat, lng: m.lng },
           emoji: m.icon,
-          size: m.size,
+          size: m.size ?? 34,
+          color: m.color,
+          title: m.title,
           opacity: m.opacity,
+          zIndex: m.zIndex ?? 100,
         });
       }
       return new google.maps.Marker({
@@ -1062,18 +1082,17 @@ export default function MapPicker({
         title: m.title,
         opacity: m.opacity,
         label: m.label
-          ? { text: m.label, color: "#2b1a12", fontWeight: "700", fontSize: "11px" }
+          ? { text: m.label, color: "#141415", fontWeight: "700", fontSize: "11px" }
           : undefined,
-        icon: m.color
-          ? {
-              path: google.maps.SymbolPath.CIRCLE,
-              scale: 9,
-              fillColor: m.color,
-              fillOpacity: m.opacity ?? 1,
-              strokeColor: "#2b1a12",
-              strokeWeight: 2,
-            }
-          : undefined,
+        icon: {
+          path: "M 0 0 C -2.2 -3.4 -9 -10.4 -9 -17 A 9 9 0 1 1 9 -17 C 9 -10.4 2.2 -3.4 0 0 Z",
+          fillColor: m.color || "#4cc38a",
+          fillOpacity: m.opacity ?? 1,
+          strokeColor: "#ffffff",
+          strokeWeight: 1.8,
+          scale: 1.15,
+          anchor: new google.maps.Point(0, 0),
+        },
       });
     };
 
@@ -1121,13 +1140,31 @@ export default function MapPicker({
     linesRef.current.forEach((l) => l.setMap(null));
     linesRef.current = [];
     (lines ?? []).forEach((ln) => {
+      const strokeColor = ln.color ?? "#ffffff";
       const poly = new google.maps.Polyline({
         map,
         path: [ln.from, ln.to],
         geodesic: true,
-        strokeColor: ln.color ?? "#ffffff",
-        strokeOpacity: 0.7,
-        strokeWeight: 2,
+        strokeColor,
+        strokeOpacity: ln.dashed ? 0 : 0.78,
+        strokeWeight: ln.dashed ? 2 : 2.2,
+        ...(ln.dashed
+          ? {
+              icons: [
+                {
+                  icon: {
+                    path: "M 0,-1 0,1",
+                    strokeColor,
+                    strokeOpacity: 0.92,
+                    strokeWeight: 2.5,
+                    scale: 3,
+                  },
+                  offset: "0",
+                  repeat: "12px",
+                },
+              ],
+            }
+          : {}),
       });
       linesRef.current.push(poly);
     });
@@ -1143,10 +1180,10 @@ export default function MapPicker({
       } else if (pts.length > 1) {
         const bounds = new google.maps.LatLngBounds();
         pts.forEach((p) => bounds.extend(p));
-        map.fitBounds(bounds, 80);
+        map.fitBounds(bounds, fitPadding ?? 80);
       }
     }
-  }, [ready, markers, lines, fitToContent]);
+  }, [ready, markers, lines, fitToContent, fitPadding]);
 
   return (
     <div
@@ -1163,12 +1200,38 @@ export default function MapPicker({
         onClickCapture={function (event) {
           const target = event.target;
           if (target instanceof HTMLElement && target.closest("a")) {
-            event.preventDefault();
-            event.stopPropagation();
+            blockLinkEvent(event);
+          }
+        }}
+        onAuxClickCapture={function (event) {
+          const target = event.target;
+          if (target instanceof HTMLElement && target.closest("a")) {
+            blockLinkEvent(event);
+          }
+        }}
+        onContextMenuCapture={function (event) {
+          const target = event.target;
+          if (target instanceof HTMLElement && target.closest("a")) {
+            blockLinkEvent(event);
+          }
+        }}
+        onDragStartCapture={function (event) {
+          const target = event.target;
+          if (target instanceof HTMLElement && target.closest("a")) {
+            blockLinkEvent(event);
           }
         }}
       />
-      {spell && spellTarget && (
+      <div
+        className="map-logo-shield"
+        aria-hidden="true"
+        onClick={blockLinkEvent}
+        onMouseDown={blockLinkEvent}
+        onAuxClick={blockLinkEvent}
+        onContextMenu={blockLinkEvent}
+        onDragStart={blockLinkEvent}
+      />
+      {spell && onCastSpell && (
         <div ref={cursorPreviewRef} className={`spell-cursor is-${spell}`}>
           {spell === "scry" && (
             <span className="spell-cursor-scry" aria-hidden="true" />

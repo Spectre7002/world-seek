@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import QRCode from "react-qr-code";
+import { Check, Copy, Minus, Play, Plus, QrCode, X } from "lucide-react";
 import type {
   CaseTierKey,
   MapId,
@@ -39,11 +40,9 @@ export default function Lobby(props: Props) {
   const [showQR, setShowQR] = useState(false);
 
   const isGM = state.youAreGameMaster;
-  // Spectators are only promoted to seats when the room returns to the lobby,
-  // so this is normally a no-op — but counting seats rather than rows keeps the
-  // "solo / multiplayer" label correct even if one is still watching.
   const seatedCount = state.players.filter((p) => !p.spectator).length;
-  const isSolo = seatedCount < 2;
+  const connectedSeatedCount = state.players.filter((p) => !p.spectator && p.connected).length;
+  const isSolo = connectedSeatedCount < 2;
   const gameUrl = typeof window !== "undefined" ? window.location.href : "";
 
   function copyLink() {
@@ -55,14 +54,6 @@ export default function Lobby(props: Props) {
         }, 1500);
       });
     }
-  }
-
-  function handleOpenQR() {
-    setShowQR(true);
-  }
-
-  function handleCloseQR() {
-    setShowQR(false);
   }
 
   function changeRounds(delta: number) {
@@ -106,9 +97,18 @@ export default function Lobby(props: Props) {
     }
   }
 
-  // Case tiers: the host picks which rarities may drop. The last enabled tier
-  // cannot be switched off, because an empty pool would make the case
-  // unrollable (the server also falls back to "all tiers" defensively).
+  function toggleTextChat() {
+    if (onUpdateSettings) {
+      onUpdateSettings({ textChat: !state.settings.textChat });
+    }
+  }
+
+  function toggleVoiceChat() {
+    if (onUpdateSettings) {
+      onUpdateSettings({ voiceChat: !state.settings.voiceChat });
+    }
+  }
+
   const enabledTiers: CaseTierKey[] =
     state.settings.caseTiers && state.settings.caseTiers.length > 0
       ? state.settings.caseTiers
@@ -145,14 +145,10 @@ export default function Lobby(props: Props) {
     }
   }
 
-  // Seed: empty = random. "daily" is resolved to today's UTC date by the
-  // server, so every player who picks it plays the same sequence.
   const seed = state.settings.seed ?? "";
   const isDaily = seed.startsWith("daily-");
   const [seedDraft, setSeedDraft] = useState(seed);
 
-  // Keep the input in sync when the server normalises the value (e.g. "daily"
-  // becomes "daily-2026-11-05").
   useEffect(() => {
     setSeedDraft(seed);
   }, [seed]);
@@ -167,9 +163,6 @@ export default function Lobby(props: Props) {
     onUpdateSettings({ seed: "daily" });
   }
 
-  // Ask the server for a fresh shareable seed. Generating it client-side would
-  // work too, but the server is the one that has to accept it, so this keeps a
-  // single source of truth for the format.
   function useRandomSeed() {
     if (!onUpdateSettings) return;
     onUpdateSettings({ seed: "random" });
@@ -180,32 +173,15 @@ export default function Lobby(props: Props) {
     onUpdateSettings({ seed: "" });
   }
 
-  function handleDecRounds() {
-    changeRounds(-1);
-  }
-
-  function handleIncRounds() {
-    changeRounds(1);
-  }
-
-  function handleDecHiding() {
-    changeHidingTime(-15);
-  }
-
-  function handleIncHiding() {
-    changeHidingTime(15);
-  }
-
-  function handleDecFinding() {
-    changeFindingTime(-15);
-  }
-
-  function handleIncFinding() {
-    changeFindingTime(15);
-  }
-
-  function formatTime(seconds: number): string {
-    if (seconds === 0) return "∞ (" + t("No limit") + ")";
+  function renderTime(seconds: number) {
+    if (seconds === 0) {
+      return (
+        <span className="time-unlimited">
+          <span className="infinity-glyph">∞</span>
+          <span>({t("No limit")})</span>
+        </span>
+      );
+    }
     const mins = Math.floor(seconds / 60);
     const secs = seconds % 60;
     if (mins > 0 && secs > 0) {
@@ -224,50 +200,45 @@ export default function Lobby(props: Props) {
   return (
     <>
       <div className="center-screen">
-        <div className="stack lobby-shell" style={{ width: "min(920px, calc(100vw - 32px))", gap: 18 }}>
-          
-          <div className="stack" style={{ gap: 8 }}>
-            <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+        <div className="stack lobby-shell">
+          <div className="lobby-header">
+            <div className="row" style={{ gap: 12 }}>
               <h1 className="title">{t("Game lobby")}</h1>
-              <LanguageSwitch />
               <span className="badge good">
                 {isSolo ? t("Solo mode") : state.is1v1 ? t("1v1 Duel") : t("Multiplayer")}
               </span>
             </div>
+            <LanguageSwitch />
+          </div>
 
-            <div
-              className="row"
-              style={{ gap: 10, justifyContent: "space-between", alignItems: "stretch" }}
-            >
-              <span className="code-pill" style={{ fontSize: 20 }}>
-                {state.code}
-              </span>
-              <div className="row" style={{ gap: 8, alignItems: "stretch" }}>
-                <button
-                  type="button"
-                  className="secondary qr-button"
-                  onClick={handleOpenQR}
-                  aria-label={t("Show QR code")}
-                >
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                    <path d="M4 8V5a1 1 0 0 1 1-1h3" />
-                    <path d="M20 8V5a1 1 0 0 0-1-1h-3" />
-                    <path d="M4 16v3a1 1 0 0 0 1 1h3" />
-                    <path d="M20 16v3a1 1 0 0 1-1 1h-3" />
-                    <rect x="9" y="9" width="6" height="6" />
-                  </svg>
-                </button>
-                <button type="button" className="secondary" onClick={copyLink}>
-                  {copied ? t("Copied!") : t("Copy link")}
-                </button>
-              </div>
+          <div className="lobby-invite-bar">
+            <span className="code-pill">{state.code}</span>
+            <div className="row" style={{ gap: 8 }}>
+              <button
+                type="button"
+                className="secondary qr-button"
+                onClick={() => setShowQR(true)}
+                aria-label={t("Show QR code")}
+              >
+                <QrCode size={16} strokeWidth={1.5} aria-hidden="true" />
+              </button>
+              <button type="button" className="secondary" onClick={copyLink}>
+                {copied ? (
+                  <Check size={16} strokeWidth={1.5} aria-hidden="true" />
+                ) : (
+                  <Copy size={16} strokeWidth={1.5} aria-hidden="true" />
+                )}
+                <span>{copied ? t("Copied!") : t("Copy link")}</span>
+              </button>
             </div>
           </div>
 
           <div className="card stack" style={{ gap: 12 }}>
             <div className="row" style={{ justifyContent: "space-between" }}>
-              <span className="eyebrow">{t("Players")} ({seatedCount})</span>
-              <span className="muted" style={{ fontSize: 13 }}>
+              <span className="eyebrow">
+                {t("Players")} ({seatedCount})
+              </span>
+              <span className="mono muted">
                 {seatedCount}/10 {t("participants")}
               </span>
             </div>
@@ -281,73 +252,86 @@ export default function Lobby(props: Props) {
           </div>
 
           <div className="lobby-settings-grid">
-            
-            {/* ЛЕВАЯ КОЛОНКА: Основные настройки матча */}
-            <div className="card stack" style={{ gap: 20 }}>
+            {/* Left column: core match settings */}
+            <div className="card stack" style={{ gap: 16 }}>
               <div className="row" style={{ justifyContent: "space-between" }}>
                 <span className="eyebrow">{t("Match settings ⚙️")}</span>
                 {!isGM && <span className="badge">{t("Host only")}</span>}
               </div>
 
-              {state.settings.gameMode !== "hp" && <div className="setting-row">
-                <div className="setting-info">
-                  <span className="setting-label">{t("Number of rounds")}</span>
-                  <span className="setting-desc">{t("Hide-and-seek cycles per game")}</span>
-                </div>
-                {isGM ? (
-                  <div className="stepper-control" style={{ marginTop: 12 }}>
-                    <button
-                      type="button"
-                      className="stepper-btn"
-                      onClick={handleDecRounds}
-                      disabled={currentRoundsVal <= 1}
-                    >
-                      -
-                    </button>
-                    <span className="stepper-val">{currentRoundsVal}</span>
-                    <button
-                      type="button"
-                      className="stepper-btn"
-                      onClick={handleIncRounds}
-                      disabled={currentRoundsVal >= 10}
-                    >
-                      +
-                    </button>
+              {state.settings.gameMode !== "hp" && (
+                <div className="setting-row">
+                  <div className="setting-info">
+                    <span className="setting-label">{t("Number of rounds")}</span>
+                    <span className="setting-desc">
+                      {isSolo
+                        ? t("Locations to guess per game")
+                        : t("Hide-and-seek cycles per game")}
+                    </span>
                   </div>
-                ) : (
-                  <span className="setting-value-static" style={{ marginTop: 12 }}>{currentRoundsVal} {t("rounds")}</span>
-                )}
-              </div>}
+                  {isGM ? (
+                    <div className="stepper-control">
+                      <button
+                        type="button"
+                        className="stepper-btn"
+                        onClick={() => changeRounds(-1)}
+                        disabled={currentRoundsVal <= 1}
+                        aria-label="Decrease rounds"
+                      >
+                        <Minus size={14} strokeWidth={1.5} aria-hidden="true" />
+                      </button>
+                      <span className="stepper-val">{currentRoundsVal}</span>
+                      <button
+                        type="button"
+                        className="stepper-btn"
+                        onClick={() => changeRounds(1)}
+                        disabled={currentRoundsVal >= 10}
+                        aria-label="Increase rounds"
+                      >
+                        <Plus size={14} strokeWidth={1.5} aria-hidden="true" />
+                      </button>
+                    </div>
+                  ) : (
+                    <span className="setting-value-static">
+                      {currentRoundsVal} {t("rounds")}
+                    </span>
+                  )}
+                </div>
+              )}
 
-              {state.settings.gameMode !== "hp" && <div className="setting-row">
-                <div className="setting-info">
-                  <span className="setting-label">{t("Hiding timer")}</span>
-                  <span className="setting-desc">{t("Time to choose a spot")}</span>
-                </div>
-                {isGM ? (
-                  <div className="stepper-control" style={{ marginTop: 12 }}>
-                    <button
-                      type="button"
-                      className="stepper-btn"
-                      onClick={handleDecHiding}
-                      disabled={hidingTimeVal <= 0}
-                    >
-                      -
-                    </button>
-                    <span className="stepper-val-text">{formatTime(hidingTimeVal)}</span>
-                    <button
-                      type="button"
-                      className="stepper-btn"
-                      onClick={handleIncHiding}
-                      disabled={hidingTimeVal >= 300}
-                    >
-                      +
-                    </button>
+              {state.settings.gameMode !== "hp" && !isSolo && (
+                <div className="setting-row">
+                  <div className="setting-info">
+                    <span className="setting-label">{t("Hiding timer")}</span>
+                    <span className="setting-desc">{t("Time to choose a spot")}</span>
                   </div>
-                ) : (
-                  <span className="setting-value-static" style={{ marginTop: 12 }}>{formatTime(hidingTimeVal)}</span>
-                )}
-              </div>}
+                  {isGM ? (
+                    <div className="stepper-control">
+                      <button
+                        type="button"
+                        className="stepper-btn"
+                        onClick={() => changeHidingTime(-15)}
+                        disabled={hidingTimeVal <= 0}
+                        aria-label="Decrease hiding timer"
+                      >
+                        <Minus size={14} strokeWidth={1.5} aria-hidden="true" />
+                      </button>
+                      <span className="stepper-val-text">{renderTime(hidingTimeVal)}</span>
+                      <button
+                        type="button"
+                        className="stepper-btn"
+                        onClick={() => changeHidingTime(15)}
+                        disabled={hidingTimeVal >= 300}
+                        aria-label="Increase hiding timer"
+                      >
+                        <Plus size={14} strokeWidth={1.5} aria-hidden="true" />
+                      </button>
+                    </div>
+                  ) : (
+                    <span className="setting-value-static">{renderTime(hidingTimeVal)}</span>
+                  )}
+                </div>
+              )}
 
               <div className="setting-row">
                 <div className="setting-info">
@@ -355,27 +339,29 @@ export default function Lobby(props: Props) {
                   <span className="setting-desc">{t("Time to make a guess")}</span>
                 </div>
                 {isGM ? (
-                  <div className="stepper-control" style={{ marginTop: 12 }}>
+                  <div className="stepper-control">
                     <button
                       type="button"
                       className="stepper-btn"
-                      onClick={handleDecFinding}
+                      onClick={() => changeFindingTime(-15)}
                       disabled={findingTimeVal <= 0}
+                      aria-label="Decrease finding timer"
                     >
-                      -
+                      <Minus size={14} strokeWidth={1.5} aria-hidden="true" />
                     </button>
-                    <span className="stepper-val-text">{formatTime(findingTimeVal)}</span>
+                    <span className="stepper-val-text">{renderTime(findingTimeVal)}</span>
                     <button
                       type="button"
                       className="stepper-btn"
-                      onClick={handleIncFinding}
+                      onClick={() => changeFindingTime(15)}
                       disabled={findingTimeVal >= 300}
+                      aria-label="Increase finding timer"
                     >
-                      +
+                      <Plus size={14} strokeWidth={1.5} aria-hidden="true" />
                     </button>
                   </div>
                 ) : (
-                  <span className="setting-value-static" style={{ marginTop: 12 }}>{formatTime(findingTimeVal)}</span>
+                  <span className="setting-value-static">{renderTime(findingTimeVal)}</span>
                 )}
               </div>
 
@@ -384,7 +370,7 @@ export default function Lobby(props: Props) {
                   <span className="setting-label">{t("Game mode")}</span>
                   <span className="setting-desc">{t("Classic (Points) / HP Mode (Health)")}</span>
                 </div>
-                <div className="game-mode-buttons" role="group" aria-label={t("Game mode")} style={{ marginTop: 12 }}>
+                <div className="game-mode-buttons" role="group" aria-label={t("Game mode")}>
                   <button
                     type="button"
                     className={`coverage-toggle${state.settings.gameMode === "classic" ? " is-on" : ""}`}
@@ -392,7 +378,7 @@ export default function Lobby(props: Props) {
                     disabled={!isGM}
                     onClick={() => selectGameMode("classic")}
                   >
-                    {isSolo ? t("Classic") : t("Hide and Seek")} 🏆
+                    {isSolo ? t("Classic") : t("Hide and Seek")}
                   </button>
                   <button
                     type="button"
@@ -401,24 +387,19 @@ export default function Lobby(props: Props) {
                     disabled={!isGM || isSolo}
                     onClick={() => selectGameMode("hp")}
                   >
-                    {t("HP Mode")} 🩸
+                    {t("HP Mode")}
                   </button>
                 </div>
               </div>
 
-              <div className="setting-row">
+              <div className="setting-row setting-row--stacked">
                 <div className="setting-info">
                   <span className="setting-label">{t("Movement")}</span>
                   <span className="setting-desc">
                     {t("NMPZ locks the panorama: no walking, and optionally no looking around.")}
                   </span>
                 </div>
-                <div
-                  className="game-mode-buttons"
-                  role="group"
-                  aria-label={t("Movement")}
-                  style={{ marginTop: 12 }}
-                >
+                <div className="game-mode-buttons" role="group" aria-label={t("Movement")}>
                   {MOVEMENT_MODES.map((mode) => (
                     <button
                       key={mode}
@@ -441,32 +422,33 @@ export default function Lobby(props: Props) {
               </div>
 
               {state.settings.movementMode === "NMPZ" && (
-                <div className="setting-row">
+                <div className="setting-row setting-row--stacked">
                   <div className="setting-info">
                     <span className="setting-label">{t("NMPZ view time")}</span>
                     <span className="setting-desc">
                       {t("How long Street View stays visible before turning black")}
                     </span>
                   </div>
-                  <div
-                    className="nmpz-time-list"
-                    role="group"
-                    aria-label={t("NMPZ view time")}
-                    style={{ marginTop: 12 }}
-                  >
+                  <div className="nmpz-time-list" role="group" aria-label={t("NMPZ view time")}>
                     {NMPZ_DURATIONS.map((sec) => {
                       const active = (state.settings.nmpzDuration ?? 0) === sec;
                       return (
                         <button
                           key={sec}
                           type="button"
-                          className={`coverage-toggle nmpz-time-chip${active ? " is-on" : ""}`}
+                          className={`coverage-toggle nmpz-time-chip${active ? " is-on" : ""}${
+                            sec === 0 ? " nmpz-time-chip--infinity" : ""
+                          }`}
                           aria-pressed={active}
                           disabled={!isGM}
                           title={sec === 0 ? t("No black screen") : undefined}
                           onClick={() => selectNmpzDuration(sec)}
                         >
-                          {sec === 0 ? "∞" : `${sec}${t("s_short")}`}
+                          {sec === 0 ? (
+                            <span className="infinity-glyph">∞</span>
+                          ) : (
+                            `${sec}${t("s_short")}`
+                          )}
                         </button>
                       );
                     })}
@@ -474,32 +456,33 @@ export default function Lobby(props: Props) {
                 </div>
               )}
 
-              {!isSolo && <div className="setting-row">
-                <div className="setting-info">
-                  <span className="setting-label">{t("Allow unofficial coverage")}</span>
-                  <span className="setting-desc">
-                    {t("Buildings and unofficial photospheres for hiding spots")}
-                  </span>
+              {!isSolo && (
+                <div className="setting-row">
+                  <div className="setting-info">
+                    <span className="setting-label">{t("Allow unofficial coverage")}</span>
+                    <span className="setting-desc">
+                      {t("Buildings and unofficial photospheres for hiding spots")}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className={`coverage-toggle${state.settings.allowUnofficialCoverage ? " is-on" : ""}`}
+                    role="switch"
+                    aria-checked={state.settings.allowUnofficialCoverage}
+                    disabled={!isGM}
+                    onClick={toggleUnofficialCoverage}
+                  >
+                    {state.settings.allowUnofficialCoverage
+                      ? t("Official and unofficial")
+                      : t("Official only")}
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  className={`coverage-toggle${state.settings.allowUnofficialCoverage ? " is-on" : ""}`}
-                  role="switch"
-                  aria-checked={state.settings.allowUnofficialCoverage}
-                  disabled={!isGM}
-                  style={{ marginTop: 12 }}
-                  onClick={toggleUnofficialCoverage}
-                >
-                  {state.settings.allowUnofficialCoverage
-                    ? t("Official and unofficial")
-                    : t("Official only")}
-                </button>
-              </div>}
+              )}
             </div>
-            
-            {/* ПРАВАЯ КОЛОНКА: Карта и Дополнительные фишки */}
-            <div className="stack" style={{ gap: 16, alignSelf: "flex-start" }}>
-              <div className="card stack map-settings-card" style={{ gap: 20 }}>
+
+            {/* Right column: Map & additional features */}
+            <div className="stack" style={{ gap: 16 }}>
+              <div className="card stack map-settings-card" style={{ gap: 16 }}>
                 <div className="row" style={{ justifyContent: "space-between" }}>
                   <div className="setting-info">
                     <span className="setting-label">{t("Map")}</span>
@@ -507,19 +490,17 @@ export default function Lobby(props: Props) {
                   </div>
                   {!isGM && <span className="badge">{t("Host only")}</span>}
                 </div>
-                <div style={{ marginTop: 4 }}>
-                  <MapSelector
-                    catalog={state.maps}
-                    value={state.settings.selectedMap}
-                    disabled={!isGM}
-                    onChange={function (mapId: MapId) {
-                      if (onUpdateSettings) onUpdateSettings({ selectedMap: mapId });
-                    }}
-                  />
-                </div>
+                <MapSelector
+                  catalog={state.maps}
+                  value={state.settings.selectedMap}
+                  disabled={!isGM}
+                  onChange={function (mapId: MapId) {
+                    if (onUpdateSettings) onUpdateSettings({ selectedMap: mapId });
+                  }}
+                />
               </div>
 
-              <div className="card stack" style={{ gap: 20 }}>
+              <div className="card stack" style={{ gap: 16 }}>
                 <div className="row" style={{ justifyContent: "space-between" }}>
                   <span className="eyebrow">{t("Additional 🌟")}</span>
                   {!isGM && <span className="badge">{t("Host only")}</span>}
@@ -527,20 +508,61 @@ export default function Lobby(props: Props) {
 
                 <div className="setting-row">
                   <div className="setting-info">
-                    <span className="setting-label">{t("Enable Cheats 🔮")}</span>
-                    <span className="setting-desc">{t("Opens the menu for adjusting target offset and radius")}</span>
+                    <span className="setting-label">{t("Text chat")}</span>
+                    <span className="setting-desc">
+                      {t("In-game text messages and system notices")}
+                    </span>
                   </div>
                   <button
                     type="button"
-                    className={`coverage-toggle${state.settings.cheatsEnabled ? " is-on" : ""}`}
+                    className={`coverage-toggle${state.settings.textChat ? " is-on" : ""}`}
                     role="switch"
-                    aria-checked={state.settings.cheatsEnabled}
+                    aria-checked={state.settings.textChat}
                     disabled={!isGM}
-                    style={{ marginTop: 12 }}
-                    onClick={toggleCheats}
+                    onClick={toggleTextChat}
                   >
-                    {state.settings.cheatsEnabled ? t("Enabled") : t("Disabled")}
+                    {state.settings.textChat ? t("Enabled") : t("Disabled")}
                   </button>
+                </div>
+
+                <div className="setting-row">
+                  <div className="setting-info">
+                    <span className="setting-label">{t("Voice chat")}</span>
+                    <span className="setting-desc">
+                      {t("Real-time WebRTC voice channel")}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className={`coverage-toggle${state.settings.voiceChat ? " is-on" : ""}`}
+                    role="switch"
+                    aria-checked={state.settings.voiceChat}
+                    disabled={!isGM}
+                    onClick={toggleVoiceChat}
+                  >
+                    {state.settings.voiceChat ? t("Enabled") : t("Disabled")}
+                  </button>
+                </div>
+
+                <div className="setting-row">
+                  <div className="setting-info">
+                    <span className="setting-label">{t("Enable Cheats 🔮")}</span>
+                    <span className="setting-desc">
+                      {t("Opens the menu for adjusting target offset and radius")}
+                    </span>
+                  </div>
+                  <div>
+                    <button
+                      type="button"
+                      className={`coverage-toggle${state.settings.cheatsEnabled ? " is-on" : ""}`}
+                      role="switch"
+                      aria-checked={state.settings.cheatsEnabled}
+                      disabled={!isGM}
+                      onClick={toggleCheats}
+                    >
+                      {state.settings.cheatsEnabled ? t("Enabled") : t("Disabled")}
+                    </button>
+                  </div>
                 </div>
 
                 <div className="setting-row">
@@ -548,12 +570,14 @@ export default function Lobby(props: Props) {
                     <span className="setting-label">{t("Special Case 🎁")}</span>
                     <span className="setting-desc">{t("Random rewards / odds")}</span>
                   </div>
-                  <div className="row" style={{ gap: 10, alignItems: "center", marginTop: 12 }}>
+                  <div className="row" style={{ gap: 8 }}>
                     <select
                       value={state.settings.caseOddsMode}
-                      onChange={(e) => onUpdateSettings && onUpdateSettings({ caseOddsMode: e.target.value as any })}
+                      onChange={(e) =>
+                        onUpdateSettings &&
+                        onUpdateSettings({ caseOddsMode: e.target.value as any })
+                      }
                       disabled={!isGM}
-                      style={{ padding: "6px 10px", background: "var(--bg-elev-2)", color: "#fff", borderRadius: 4, border: "1px solid var(--border-color)", cursor: "pointer" }}
                     >
                       <option value="standard">{t("Standard")}</option>
                       <option value="better_odds">{t("Better")}</option>
@@ -572,7 +596,7 @@ export default function Lobby(props: Props) {
                 </div>
 
                 {state.settings.caseEnabled && (
-                  <div className="setting-row">
+                  <div className="setting-row setting-row--stacked">
                     <div className="setting-info">
                       <span className="setting-label">{t("Case tiers")}</span>
                       <span className="setting-desc">
@@ -599,11 +623,8 @@ export default function Lobby(props: Props) {
                   </div>
                 )}
 
-                {/* Seeded / daily challenge. Only affects server-picked
-                    locations (solo and HP), so it is hidden in classic mode
-                    where every target is a player. */}
                 {state.settings.gameMode !== "classic" || isSolo ? (
-                  <div className="setting-row">
+                  <div className="setting-row setting-row--stacked">
                     <div className="setting-info">
                       <span className="setting-label">{t("Seed / daily challenge")}</span>
                       <span className="setting-desc">
@@ -641,7 +662,12 @@ export default function Lobby(props: Props) {
                         {t("Random")}
                       </button>
                       {seed && (
-                        <button type="button" className="ghost" disabled={!isGM} onClick={clearSeed}>
+                        <button
+                          type="button"
+                          className="ghost"
+                          disabled={!isGM}
+                          onClick={clearSeed}
+                        >
                           {t("Clear")}
                         </button>
                       )}
@@ -650,23 +676,31 @@ export default function Lobby(props: Props) {
                 ) : null}
               </div>
             </div>
-            
           </div>
 
           {isGM ? (
-            <div className="card stack lobby-start-card" style={{ gap: 10 }}>
+            <div className="card stack lobby-start-card" style={{ gap: 8 }}>
               <button type="button" className="btn-primary-large" onClick={onStart}>
-                {state.is1v1 ? t("Start 1v1 Duel") : isSolo ? t("Play solo") : t("Start game")}
+                <Play size={16} strokeWidth={1.5} aria-hidden="true" />
+                <span>
+                  {state.is1v1
+                    ? t("Start 1v1 Duel")
+                    : isSolo
+                      ? t("Play solo")
+                      : t("Start game")}
+                </span>
               </button>
               {isSolo && (
-                <p className="muted" style={{ margin: 0, fontSize: 13, textAlign: "center" }}>
-                  {t("You're alone in the room. Guess locations picked by the server. Invite a friend to compete!")}
+                <p className="muted" style={{ margin: 0, textAlign: "center" }}>
+                  {t(
+                    "You're alone in the room. Guess locations picked by the server. Invite a friend to compete!",
+                  )}
                 </p>
               )}
             </div>
           ) : (
             <div className="card" style={{ textAlign: "center" }}>
-              <p className="muted" style={{ margin: 0, fontSize: 14 }}>
+              <p className="muted" style={{ margin: 0 }}>
                 {t("Waiting for the host to start the game…")}
               </p>
             </div>
@@ -675,30 +709,28 @@ export default function Lobby(props: Props) {
       </div>
 
       {showQR && (
-        <div className="qr-overlay">
+        <div className="qr-overlay" onClick={() => setShowQR(false)}>
           <button
             type="button"
             className="ghost modal-x"
-            onClick={handleCloseQR}
+            onClick={() => setShowQR(false)}
             aria-label={t("Close dialog")}
           >
-            ✕
+            <X size={18} strokeWidth={1.5} aria-hidden="true" />
           </button>
           <h2 className="title" style={{ fontSize: 22 }}>
             {t("Scan to join")}
           </h2>
-          <div className="qr-code-wrap">
+          <div className="qr-code-wrap" onClick={(e) => e.stopPropagation()}>
             <QRCode
               value={gameUrl}
               size={220}
-              fgColor="#090d16"
+              fgColor="#141415"
               bgColor="#ffffff"
-              style={{ width: "min(70vw, 50vh, 320px)", height: "auto" }}
+              style={{ width: "min(68vw, 48vh, 280px)", height: "auto", display: "block" }}
             />
           </div>
-          <span className="code-pill" style={{ fontSize: 20 }}>
-            {state.code}
-          </span>
+          <span className="code-pill">{state.code}</span>
         </div>
       )}
     </>

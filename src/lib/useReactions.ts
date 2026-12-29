@@ -36,6 +36,7 @@ export function useReactions(enabled: boolean): ReactionsHook {
   useEffect(() => {
     if (!enabled) return;
     const socket = getSocket();
+    const activeTimers = timers.current;
 
     const onReaction = (reaction: Reaction) => {
       setReactions((prev) => {
@@ -43,17 +44,17 @@ export function useReactions(enabled: boolean): ReactionsHook {
         return next.length > MAX_VISIBLE ? next.slice(next.length - MAX_VISIBLE) : next;
       });
       const timer = setTimeout(() => {
-        timers.current.delete(timer);
+        activeTimers.delete(timer);
         setReactions((prev) => prev.filter((r) => r.id !== reaction.id));
       }, REACTION_TTL_MS);
-      timers.current.add(timer);
+      activeTimers.add(timer);
     };
 
     socket.on("reaction:new", onReaction);
     return () => {
       socket.off("reaction:new", onReaction);
-      for (const timer of timers.current) clearTimeout(timer);
-      timers.current.clear();
+      for (const timer of activeTimers) clearTimeout(timer);
+      activeTimers.clear();
     };
   }, [enabled]);
 

@@ -63,13 +63,19 @@ function loadBuffer(ctx: AudioContext, src: string): Promise<AudioBuffer | null>
   let loading = bufferLoading.get(src);
   if (!loading) {
     loading = fetch(src)
-      .then((res) => res.arrayBuffer())
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.arrayBuffer();
+      })
       .then((data) => ctx.decodeAudioData(data))
       .then((buf) => {
         bufferCache.set(src, buf);
         return buf;
       })
-      .catch(() => null);
+      .catch(() => {
+        bufferLoading.delete(src);
+        return null;
+      });
     bufferLoading.set(src, loading);
   }
   return loading;
@@ -129,6 +135,8 @@ function playTone(
   volumeMultiplier = 1,
 ): void {
   if (!isSfxEnabled()) return;
+  const baseVolume = getSfxVolume();
+  if (baseVolume <= 0) return;
   const ctx = getAudioCtx();
   if (!ctx) return;
   const start = ctx.currentTime + when;
@@ -136,9 +144,9 @@ function playTone(
   const gain = ctx.createGain();
   osc.type = type;
   osc.frequency.value = freq;
-  const vol = getSfxVolume() * 0.22 * volumeMultiplier;
+  const vol = Math.max(0.0002, baseVolume * 0.22 * volumeMultiplier);
   gain.gain.setValueAtTime(vol, start);
-  gain.gain.exponentialRampToValueAtTime(0.001, start + durationSec);
+  gain.gain.exponentialRampToValueAtTime(Math.min(0.0001, vol * 0.5), start + durationSec);
   osc.connect(gain).connect(ctx.destination);
   osc.start(start);
   osc.stop(start + durationSec);

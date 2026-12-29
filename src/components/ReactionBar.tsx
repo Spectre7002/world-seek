@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { Smile } from "lucide-react";
 import type { Reaction } from "@/shared/types";
 import { REACTIONS } from "@/shared/types";
 import { emojiUrl } from "@/shared/emojis";
@@ -69,7 +70,7 @@ export default function ReactionBar({ reactions, onSend }: Props) {
           aria-label={t("Reactions")}
           aria-expanded={open}
         >
-          😀
+          <Smile size={18} strokeWidth={1.5} aria-hidden="true" />
         </button>
       </div>
     </>

@@ -1,10 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { Lock } from "lucide-react";
 import { loadGoogleMaps } from "@/lib/mapsLoader";
 import type { LatLng, MovementMode, NmpzDuration } from "@/shared/types";
 import { useLanguage } from "@/lib/language";
 import { streetViewSource } from "@/lib/streetViewSource";
+import { blockLinkEvent, observeNeutralizeMapLinks } from "@/lib/neutralizeMapLinks";
 
 export interface ResolvedPano extends LatLng {
   panoId: string;
@@ -33,6 +35,21 @@ const MAX_STREET_VIEW_SEARCH_RADIUS = 50000;
 const PEDESTRIAN_REGEX =
   /park|trail|footpath|pedestrian|walkway|cycleway|bike path|hiking|plaza|square|парк|тропа|аллея|пешеходн|велодорожка|сквер|hotel|bistro|museum/i;
 
+function isBlackoutExpired(storageKey?: string): boolean {
+  if (!storageKey || typeof window === "undefined") return false;
+  try {
+    const saved = window.sessionStorage.getItem(storageKey);
+    if (saved === "expired") return true;
+    if (saved && Number.isFinite(Number(saved)) && Date.now() >= Number(saved)) {
+      window.sessionStorage.setItem(storageKey, "expired");
+      return true;
+    }
+  } catch {
+    // Ignore restricted sessionStorage environments.
+  }
+  return false;
+}
+
 interface Props {
   mode: "position" | "pano";
   position?: LatLng | null;
@@ -44,6 +61,9 @@ interface Props {
   follow?: StreetViewCam | null;
   interactive?: boolean;
   allowUnofficialCoverage?: boolean;
+  selectedMap?: string;
+  initialHeading?: number;
+  initialPitch?: number;
   className?: string;
   /**
    * Movement rule for this panorama.
@@ -85,7 +105,25 @@ export default function StreetView(props: Props) {
   const follow = props.follow;
   const interactive = props.interactive !== false;
   const allowUnofficialCoverage = props.allowUnofficialCoverage === true;
+  const allowUnofficialRef = useRef(allowUnofficialCoverage);
+  allowUnofficialRef.current = allowUnofficialCoverage;
+  const lastOfficialHidingPanoRef = useRef<string | null>(null);
+  const selectedMap = props.selectedMap || "global";
   const className = props.className;
+  const initialPovRef = useRef<{ heading: number; pitch: number }>({
+    heading: 0,
+    pitch: 0,
+  });
+  initialPovRef.current = {
+    heading:
+      typeof props.initialHeading === "number" && Number.isFinite(props.initialHeading)
+        ? props.initialHeading
+        : 0,
+    pitch:
+      typeof props.initialPitch === "number" && Number.isFinite(props.initialPitch)
+        ? props.initialPitch
+        : 0,
+  };
   const movementMode: MovementMode = props.movementMode ?? "free";
   // NMPZ: no travel. The strict variant also freezes the camera.
   const noMove = movementMode !== "free";
@@ -156,96 +194,106 @@ export default function StreetView(props: Props) {
     clickPosition: LatLng,
     panorama: google.maps.StreetViewPanorama,
     active: () => boolean,
-    sv: google.maps.StreetViewService
+    sv: google.maps.StreetViewService,
+    snapRadius: number,
+    mapId: string,
   ): Promise<void> {
-    // 1. СНАЧАЛА ИЩЕМ ТОЧНУЮ УЛИЦУ ВОЗЛЕ КЛИКА ЧЕРЕЗ GOOGLE API (радиус 500м)
-    sv.getPanorama(
-      {
-        location: clickPosition,
-        radius: 500,
-        preference: google.maps.StreetViewPreference.NEAREST,
-        source: streetViewSource(
-          google.maps.StreetViewSource,
-          allowUnofficialCoverage
-        ),
-      },
-      async (data, status) => {
-        if (!active()) return;
+    const tryGoogleRadius = (searchRadius: number): Promise<boolean> =>
+      new Promise((resolve) => {
+        sv.getPanorama(
+          {
+            location: clickPosition,
+            radius: searchRadius,
+            preference: google.maps.StreetViewPreference.NEAREST,
+            source: streetViewSource(
+              google.maps.StreetViewSource,
+              allowUnofficialCoverage,
+            ),
+          },
+          (data, status) => {
+            if (!active()) return resolve(true);
+            if (
+              status === google.maps.StreetViewStatus.OK &&
+              data &&
+              data.location?.pano
+            ) {
+              const links = (data.links || []).filter(
+                (l) => !!l && l.pano !== null && l.heading !== null,
+              );
+              const description = data.location.description || "";
+              const isPedestrian = !allowUnofficialCoverage && PEDESTRIAN_REGEX.test(description);
+              if ((allowUnofficialCoverage || links.length >= 2) && !isPedestrian) {
+                const foundPanoId = data.location.pano;
+                const foundLat = data.location.latLng
+                  ? data.location.latLng.lat()
+                  : clickPosition.lat;
+                const foundLng = data.location.latLng
+                  ? data.location.latLng.lng()
+                  : clickPosition.lng;
 
-        if (
-          status === google.maps.StreetViewStatus.OK &&
-          data &&
-          data.location?.pano
-        ) {
-          const links = (data.links || []).filter(
-            (l) => !!l && l.pano !== null && l.heading !== null
-          );
-          const description = data.location.description || "";
-          const isPedestrian = PEDESTRIAN_REGEX.test(description);
+                lastOfficialHidingPanoRef.current = foundPanoId;
+                panorama.setPano(foundPanoId);
+                onPanoRef.current?.({
+                  panoId: foundPanoId,
+                  lat: foundLat,
+                  lng: foundLng,
+                  arrowCount: links.length,
+                });
+                return resolve(true);
+              }
+            }
+            resolve(false);
+          },
+        );
+      });
 
-          // Проверяем: минимуму 2 стрелки (автодорога) и отсутствие пешеходных стоп-слов
-          if ((allowUnofficialCoverage || links.length >= 2) && !isPedestrian) {
-            const foundPanoId = data.location.pano;
-            const foundLat = data.location.latLng
-              ? data.location.latLng.lat()
-              : clickPosition.lat;
-            const foundLng = data.location.latLng
-              ? data.location.latLng.lng()
-              : clickPosition.lng;
+    // 1. Try tight local snap (<= 500m), then expand to 2.5km via Google Street View
+    // so clicking near a park/plaza finds the adjacent street instead of jumping
+    // tens of kilometers to the static fallback pool.
+    if (await tryGoogleRadius(Math.min(500, snapRadius))) return;
+    if (await tryGoogleRadius(2500)) return;
+    if (!active()) return;
 
-            panorama.setPano(foundPanoId);
-            onPanoRef.current?.({
-              panoId: foundPanoId,
-              lat: foundLat,
-              lng: foundLng,
-              arrowCount: links.length,
-            });
-            return;
-          }
-        }
+    // 2. Fallback to the selected map's verified road pool (ocean / wilderness).
+    try {
+      const response = await fetch(
+        `/api/road-snap?lat=${encodeURIComponent(
+          clickPosition.lat,
+        )}&lng=${encodeURIComponent(clickPosition.lng)}&map=${encodeURIComponent(mapId)}`,
+      );
+      if (!response.ok) throw new Error(`road snap returned ${response.status}`);
+      const result = (await response.json()) as {
+        ok: boolean;
+        location?: {
+          lat: number;
+          lng: number;
+          panoId: string;
+          heading: number;
+        };
+      };
 
-        // 2. ЕСЛИ В РАДИУСЕ 500М НЕТ АВТОДОРОГ GOOGLE (ОКЕАН / ГЛУШЬ) — ФОЛЛБЕК НА VALI
-        try {
-          const response = await fetch(
-            `/api/road-snap?lat=${encodeURIComponent(
-              clickPosition.lat
-            )}&lng=${encodeURIComponent(clickPosition.lng)}`
-          );
-          if (!response.ok)
-            throw new Error(`road snap returned ${response.status}`);
-          const result = (await response.json()) as {
-            ok: boolean;
-            location?: {
-              lat: number;
-              lng: number;
-              panoId: string;
-              heading: number;
-            };
-          };
-
-          const location = result.location;
-          if (!active() || !result.ok || !location) {
-            onPanoErrorRef.current?.("none");
-            onPanoRef.current?.(null);
-            return;
-          }
-
-          panorama.setPano(location.panoId);
-          onPanoRef.current?.({
-            lat: location.lat,
-            lng: location.lng,
-            panoId: location.panoId,
-            arrowCount: 2,
-          });
-        } catch (error) {
-          console.error("[street-view] Vali fallback failed", error);
-          if (active()) {
-            onPanoErrorRef.current?.("none");
-            onPanoRef.current?.(null);
-          }
-        }
+      const location = result.location;
+      if (!active() || !result.ok || !location) {
+        onPanoErrorRef.current?.("none");
+        onPanoRef.current?.(null);
+        return;
       }
-    );
+
+      lastOfficialHidingPanoRef.current = location.panoId;
+      panorama.setPano(location.panoId);
+      onPanoRef.current?.({
+        lat: location.lat,
+        lng: location.lng,
+        panoId: location.panoId,
+        arrowCount: 2,
+      });
+    } catch (error) {
+      console.error("[street-view] Vali fallback failed", error);
+      if (active()) {
+        onPanoErrorRef.current?.("none");
+        onPanoRef.current?.(null);
+      }
+    }
   }
 
   const onPanoChanged = useRef(function (panoId: string) {
@@ -293,8 +341,14 @@ export default function StreetView(props: Props) {
         break;
       }
     }
-    // No links (a photosphere or a dead end): keep the default POV.
-    if (heading === null) return;
+    // No links (a photosphere or a dead end): lock to this target's initial POV
+    // rather than leaking whatever camera direction the previous round ended on.
+    if (heading === null) {
+      const fallback = initialPovRef.current;
+      lockedPovRef.current = fallback;
+      pano.setPov(fallback);
+      return;
+    }
     roadAlignedPanoRef.current = id;
     const pov = pano.getPov();
     const next = { heading: heading, pitch: pov ? pov.pitch : 0 };
@@ -400,6 +454,17 @@ export default function StreetView(props: Props) {
       linksRef.current = links;
       const currentPano = pano.getPano();
       if (currentPano) linksByPanoRef.current.set(currentPano, links);
+      // Prevent walking into an isolated 0-link photosphere during hiding when
+      // unofficial coverage is disabled.
+      if (modeRef.current === "position" && !allowUnofficialRef.current) {
+        if (links.length === 0 && lastOfficialHidingPanoRef.current && currentPano !== lastOfficialHidingPanoRef.current) {
+          pano.setPano(lastOfficialHidingPanoRef.current);
+          return;
+        }
+        if (links.length >= 1 && currentPano) {
+          lastOfficialHidingPanoRef.current = currentPano;
+        }
+      }
       // NMPZ: face along the road and zoom fully out before locking the camera.
       applyNmpzView(pano);
       if (currentPano) setAlignedPanoId(currentPano);
@@ -498,6 +563,20 @@ export default function StreetView(props: Props) {
       // re-attaches to them rather than creating a duplicate.
       if (detach) detach();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Continuously strip `href` / navigational attributes from Google Street View
+  // anchor tags (logo, report-a-problem, terms) in both the visible and prefetch
+  // containers so clicking, hovering, or inspecting DevTools cannot expose a
+  // Google Maps coordinate link.
+  useEffect(function () {
+    const stopMain = observeNeutralizeMapLinks(ref.current);
+    const stopPrefetch = observeNeutralizeMapLinks(prefetchRef.current);
+    return function () {
+      stopMain();
+      stopPrefetch();
+    };
   }, []);
 
   // Apply the movement rule to an already-built panorama. The options above
@@ -556,8 +635,23 @@ export default function StreetView(props: Props) {
       if (!ready || !panoRef.current || mode !== "pano") return;
       if (follow) return;
       if (panoId) {
+        // Do not load or show the panorama on refresh if the NMPZ blackout already expired.
+        if (nmpzBlackoutEnabled && isBlackoutExpired(props.blackoutStorageKey)) {
+          panoRef.current.setVisible(false);
+          setBlackoutPhase("blackout");
+          onBlackoutStateChangeRef.current?.({ phase: "blackout", remainingMs: 0 });
+          return;
+        }
         // Ensure a previous round's NMPZ blackout does not leave the panorama hidden.
         panoRef.current.setVisible(true);
+        const initPov = initialPovRef.current;
+        roadAlignedPanoRef.current = null;
+        if (noPan) {
+          lockedPovRef.current = initPov;
+        }
+        panoRef.current.setPov(initPov);
+        panoRef.current.setZoom(noPan ? 0 : 1);
+        setHeading(initPov.heading);
         if (
           panoRef.current.getPano() === panoId &&
           panoRef.current.getStatus() === google.maps.StreetViewStatus.OK
@@ -572,7 +666,7 @@ export default function StreetView(props: Props) {
         panoRef.current.setPano(panoId);
       }
     },
-    [ready, mode, panoId, follow]
+    [ready, mode, panoId, follow, noPan, nmpzBlackoutEnabled, props.blackoutStorageKey]
   );
 
   // NMPZ blackout phase management:
@@ -630,7 +724,7 @@ export default function StreetView(props: Props) {
         window.clearTimeout(fallbackId);
       };
     },
-    [nmpzBlackoutEnabled, panoId, nmpzDuration, props.blackoutStorageKey, mode],
+    [ready, nmpzBlackoutEnabled, panoId, nmpzDuration, props.blackoutStorageKey, mode],
   );
 
   useEffect(
@@ -802,7 +896,7 @@ export default function StreetView(props: Props) {
       const pano = panoRef.current;
       applyingFollow.current = true;
       pano.setVisible(true);
-      if (follow.panoId && followPanoIdRef.current !== follow.panoId) {
+      if (follow.panoId && (followPanoIdRef.current !== follow.panoId || pano.getPano() !== follow.panoId)) {
         followPanoIdRef.current = follow.panoId;
         programmaticPanosRef.current.add(follow.panoId);
         pano.setPano(follow.panoId);
@@ -822,8 +916,11 @@ export default function StreetView(props: Props) {
       setHeading(h);
       applyingFollow.current = false;
     },
-    [ready, follow?.panoId, follow?.heading, follow?.pitch, follow?.zoom]
+    [ready, follow]
   );
+
+  const hybridRoadSnapRef = useRef(hybridRoadSnap);
+  hybridRoadSnapRef.current = hybridRoadSnap;
 
   useEffect(
     function () {
@@ -833,7 +930,14 @@ export default function StreetView(props: Props) {
       let active = true;
       const sv = new google.maps.StreetViewService();
 
-      hybridRoadSnap(position, panoRef.current, () => active, sv);
+      void hybridRoadSnapRef.current(
+        { lat: position.lat, lng: position.lng },
+        panoRef.current,
+        () => active,
+        sv,
+        radius,
+        selectedMap,
+      );
 
       return function () {
         active = false;
@@ -842,10 +946,10 @@ export default function StreetView(props: Props) {
     [
       ready,
       mode,
-      position?.lat,
-      position?.lng,
+      position,
       radius,
       allowUnofficialCoverage,
+      selectedMap,
     ]
   );
 
@@ -919,8 +1023,32 @@ export default function StreetView(props: Props) {
       onClickCapture={function (event) {
         const target = event.target;
         if (target instanceof HTMLElement && target.closest("a")) {
-          event.preventDefault();
-          event.stopPropagation();
+          blockLinkEvent(event);
+        }
+      }}
+      onAuxClickCapture={function (event) {
+        const target = event.target;
+        if (target instanceof HTMLElement && target.closest("a")) {
+          blockLinkEvent(event);
+        }
+      }}
+      onContextMenuCapture={function (event) {
+        const target = event.target;
+        if (target instanceof HTMLElement && target.closest("a")) {
+          blockLinkEvent(event);
+        }
+      }}
+      onDragStartCapture={function (event) {
+        const target = event.target;
+        if (target instanceof HTMLElement && target.closest("a")) {
+          blockLinkEvent(event);
+        }
+      }}
+      onKeyDownCapture={function (event) {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        const target = event.target;
+        if (target instanceof HTMLElement && target.closest("a")) {
+          blockLinkEvent(event);
         }
       }}
     >
@@ -933,6 +1061,15 @@ export default function StreetView(props: Props) {
           width: "100%",
           height: "100%",
         }}
+      />
+      <div
+        className="sv-logo-shield"
+        aria-hidden="true"
+        onClick={blockLinkEvent}
+        onMouseDown={blockLinkEvent}
+        onAuxClick={blockLinkEvent}
+        onContextMenu={blockLinkEvent}
+        onDragStart={blockLinkEvent}
       />
       <div
         ref={prefetchRef}
@@ -962,7 +1099,7 @@ export default function StreetView(props: Props) {
         })}
         <i />
       </div>
-      {interactive && (
+      {interactive && !noMove && (
         <div className="sv-topbar">
           <div className="sv-navigation">
             <button
@@ -1007,7 +1144,8 @@ export default function StreetView(props: Props) {
       {blackoutPhase === "blackout" && (
         <div className="sv-blackout-overlay is-blackout" role="status">
           <span className="sv-blackout-label">
-            🔒 NMPZ · {t("Time is up — place your guess on the map")}
+            <Lock size={14} strokeWidth={1.5} aria-hidden="true" />
+            <span>NMPZ · {t("Time is up — place your guess on the map")}</span>
           </span>
         </div>
       )}

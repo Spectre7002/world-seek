@@ -25,14 +25,20 @@ export function useTextChat(enabled: boolean): TextChatHook {
     };
 
     const onMessage = (msg: ChatMessage) => {
-      setMessages((prev) => [...prev, msg]);
-      if (!openRef.current) {
-        setUnreadCount((c) => c + 1);
-      }
+      setMessages((prev) => {
+        if (prev.some((existing) => existing.id === msg.id)) return prev;
+        if (!openRef.current) {
+          setUnreadCount((c) => c + 1);
+        }
+        return [...prev, msg];
+      });
     };
 
     socket.on("chat:history", onHistory);
     socket.on("chat:message", onMessage);
+    // Request history after listeners are attached so a packet emitted right
+    // after `game:join`/`game:reconnect` is never missed before mount.
+    socket.emit("chat:history:get");
 
     return () => {
       socket.off("chat:history", onHistory);

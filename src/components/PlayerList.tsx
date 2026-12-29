@@ -1,5 +1,6 @@
 "use client";
 
+import { Lock } from "lucide-react";
 import type { MovementMode, NmpzDuration, PublicPlayer } from "@/shared/types";
 import { MOVEMENT_MODES, NMPZ_DURATIONS } from "@/shared/types";
 import { emojiUrl } from "@/shared/emojis";
@@ -11,9 +12,7 @@ interface Props {
   showHidden?: boolean;
   hiddenLabel?: string;
   speakingIds?: Set<string>;
-  /** Show per-player movement badges in the lobby. */
   showMovement?: boolean;
-  /** Show the per-player movement selector (host, lobby only). */
   movementEditable?: boolean;
   onChangeMovement?: (
     playerId: string,
@@ -36,7 +35,7 @@ export default function PlayerList({
   return (
     <div
       className="stack"
-      style={{ gap: 8, maxHeight: "50vh", overflowY: "auto" }}
+      style={{ gap: 6, maxHeight: "50vh", overflowY: "auto" }}
     >
       {players.map((p) => (
         <div key={p.id} className="player-row">
@@ -52,7 +51,10 @@ export default function PlayerList({
             {p.spectator && <span className="badge">{t("Spectator")}</span>}
             {!p.connected && <span className="badge off">{t("offline")}</span>}
           </div>
-          <div className="row" style={{ gap: 8, flexWrap: "wrap", justifyContent: "flex-end" }}>
+          <div
+            className="row"
+            style={{ gap: 8, flexWrap: "wrap", justifyContent: "flex-end" }}
+          >
             {movementEditable ? (
               <>
                 <select
@@ -63,7 +65,7 @@ export default function PlayerList({
                   onChange={(e) =>
                     onChangeMovement?.(p.id, e.target.value as MovementMode)
                   }
-                  style={{ padding: "4px 8px", borderRadius: 4, fontSize: 12 }}
+                  style={{ padding: "4px 8px", fontSize: 12 }}
                 >
                   {MOVEMENT_MODES.map((mode) => (
                     <option key={mode} value={mode}>
@@ -88,7 +90,7 @@ export default function PlayerList({
                         Number(e.target.value) as NmpzDuration,
                       )
                     }
-                    style={{ padding: "4px 8px", borderRadius: 4, fontSize: 12 }}
+                    style={{ padding: "4px 8px", fontSize: 12 }}
                   >
                     {NMPZ_DURATIONS.map((sec) => (
                       <option key={sec} value={sec}>
@@ -104,9 +106,19 @@ export default function PlayerList({
               showMovement &&
               p.movementMode !== "free" && (
                 <span className="badge nmpz-lobby-badge">
-                  {p.movementMode === "no-move"
-                    ? t("No move")
-                    : `🔒 NMPZ${(p.nmpzDuration ?? 0) > 0 ? ` · ${p.nmpzDuration}${t("s_short")}` : ""}`}
+                  {p.movementMode === "no-move" ? (
+                    t("No move")
+                  ) : (
+                    <>
+                      <Lock size={12} strokeWidth={1.5} aria-hidden="true" />
+                      <span>
+                        NMPZ
+                        {(p.nmpzDuration ?? 0) > 0
+                          ? ` · ${p.nmpzDuration}${t("s_short")}`
+                          : ""}
+                      </span>
+                    </>
+                  )}
                 </span>
               )
             )}
@@ -116,9 +128,7 @@ export default function PlayerList({
               </span>
             )}
             {showScore && (
-              <strong style={{ fontVariantNumeric: "tabular-nums" }}>
-                {p.totalScore.toLocaleString()}
-              </strong>
+              <strong className="mono">{p.totalScore.toLocaleString()}</strong>
             )}
           </div>
         </div>

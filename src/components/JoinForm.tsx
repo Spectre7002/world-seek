@@ -1,13 +1,19 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
+import { ArrowRight } from "lucide-react";
 import EmojiPicker from "./EmojiPicker";
+import LanguageSwitch from "./LanguageSwitch";
 import { useLanguage } from "@/lib/language";
 
 interface Props {
   code: string;
   error?: string | null;
-  onJoin: (name: string, emoji: string) => void;
+  onJoin: (
+    name: string,
+    emoji: string,
+  ) => Promise<{ ok: boolean; takenEmojis?: string[] }> | void;
   onPeek: (code: string) => Promise<string[]>;
 }
 
@@ -32,68 +38,69 @@ export default function JoinForm(props: Props) {
         });
       }
     },
-    [code, onPeek]
+    [code, onPeek],
   );
 
-  function handleSubmit(e: React.FormEvent) {
+  async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (name.trim()) {
-      onJoin(name.trim(), selectedEmoji);
+      const res = await onJoin(name.trim(), selectedEmoji);
+      if (res && !res.ok && res.takenEmojis) {
+        setTakenEmojis(res.takenEmojis);
+      }
     }
-  }
-
-  function handleNameChange(e: React.ChangeEvent<HTMLInputElement>) {
-    setName(e.target.value);
-  }
-
-  function handleEmojiChange(id: string) {
-    setSelectedEmoji(id);
   }
 
   return (
     <div className="center-screen">
-      <div className="stack" style={{ width: 440, gap: 20 }}>
-        <div style={{ textAlign: "center" }}>
-          <span className="eyebrow">{t("Open World · Street View")}</span>
-          <h1 className="title" style={{ fontSize: 36, marginTop: 4 }}>
-            World Seek
-          </h1>
-          <p className="muted" style={{ fontSize: 14, marginTop: 6 }}>
-            {t("Hide somewhere in the world. Let your friends find you on Street View.")}
-          </p>
+      <div className="stack" style={{ width: "min(440px, 100%)", gap: 20 }}>
+        <div className="row" style={{ justifyContent: "space-between" }}>
+          <Link href="/" className="home-brand">
+            <img className="home-brand-mark" src="/icon.svg" alt="" />
+            <span>World Seek</span>
+          </Link>
+          <LanguageSwitch />
         </div>
 
-        <form onSubmit={handleSubmit} className="card stack" style={{ gap: 18 }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <span className="eyebrow">{t("Join the game")}</span>
+        <form onSubmit={handleSubmit} className="card stack">
+          <div className="row" style={{ justifyContent: "space-between" }}>
+            <div className="stack" style={{ gap: 4 }}>
+              <span className="eyebrow">{t("Join the game")}</span>
+              <h1 className="title" style={{ fontSize: 24 }}>
+                World Seek
+              </h1>
+            </div>
             <span className="code-pill">{code}</span>
           </div>
 
           {error && (
-            <div style={{ color: "var(--danger)", fontSize: 14 }}>
-              {error}
-            </div>
+            <p className="home-notice is-error" role="alert">
+              {t(error)}
+            </p>
           )}
 
           <div className="stack" style={{ gap: 6 }}>
-            <label className="setting-label">{t("Your name label")}</label>
+            <label className="setting-label" htmlFor="join-player-name">
+              {t("Your name label")}
+            </label>
             <input
+              id="join-player-name"
               className="player-name-input"
               type="text"
               placeholder={t("Enter your name...")}
               value={name}
-              onChange={handleNameChange}
-              maxLength={20}
+              onChange={(e) => setName(e.target.value)}
+              maxLength={24}
               required
               autoFocus
             />
           </div>
 
           <div className="stack" style={{ gap: 8 }}>
-            <label className="setting-label">{t("Choose avatar")}</label>
+            <span className="setting-label">{t("Choose avatar")}</span>
             <EmojiPicker
               value={selectedEmoji}
-              onChange={handleEmojiChange}
+              onChange={setSelectedEmoji}
               taken={takenEmojis}
             />
           </div>
@@ -103,7 +110,8 @@ export default function JoinForm(props: Props) {
             className="btn-primary-large"
             disabled={!name.trim()}
           >
-            {t("Join")}
+            <span>{t("Join")}</span>
+            <ArrowRight size={16} strokeWidth={1.5} aria-hidden="true" />
           </button>
         </form>
       </div>

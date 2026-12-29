@@ -38,6 +38,8 @@ const translations: Record<string, { en: string; ru: string }> = {
   Cheats: { en: "Cheats", ru: "Читы" },
   Spells: { en: "Spells", ru: "Заклинания" },
   "Target coordinates unavailable": { en: "Target coordinates unavailable", ru: "Координаты цели недоступны" },
+  "No rival guessers to freeze": { en: "No rival guessers to freeze", ru: "Нет соперников для заморозки" },
+  "Open a case first to reroll": { en: "Open a case first to reroll", ru: "Сначала откройте кейс, чтобы перебросить" },
   "Target inside the circle": { en: "Target inside the circle", ru: "Цель внутри круга" },
   "Target outside the circle": { en: "Target outside the circle", ru: "Цель вне круга" },
   Azimuth: { en: "Azimuth", ru: "Азимут" },
@@ -61,14 +63,15 @@ const translations: Record<string, { en: string; ru: string }> = {
   "Warmest cell highlighted": { en: "Warmest cell highlighted", ru: "Самая тёплая клетка подсвечена" },
   OK: { en: "OK", ru: "ОК" },
   "Show QR code": { en: "Show QR code", ru: "Показать QR-код" },
-  "Copied!": { en: "Copied!", ru: "Скопировано!" },
+  "Copied!": { en: "Copied", ru: "Скопировано" },
   "Copy link": { en: "Copy link", ru: "Скопировать ссылку" },
   "Players": { en: "Players", ru: "Игроки" },
   "participants": { en: "participants", ru: "участников" },
-  "Match settings ⚙️": { en: "Match settings ⚙️", ru: "Настройки матча ⚙️" },
+  "Match settings ⚙️": { en: "Match settings", ru: "Настройки матча" },
   "Host only": { en: "Host only", ru: "Только хост" },
   "Number of rounds": { en: "Number of rounds", ru: "Количество раундов" },
   "Hide-and-seek cycles per game": { en: "Hide-and-seek cycles per game", ru: "Циклов пряток за игру" },
+  "Locations to guess per game": { en: "Locations to guess per game", ru: "Локаций за одну игру" },
   rounds: { en: "rounds", ru: "раундов" },
   "Hiding timer": { en: "Hiding timer", ru: "Таймер на прятки" },
   "Time to choose a spot": { en: "Time to choose a spot", ru: "Время на выбор места" },
@@ -87,10 +90,10 @@ const translations: Record<string, { en: string; ru: string }> = {
   "Top guess": { en: "Top guess", ru: "Лучший гесс" },
   points: { en: "points", ru: "очков" },
   Health: { en: "Health", ru: "Здоровье" },
-  "Additional 🌟": { en: "Additional 🌟", ru: "Дополнительно 🌟" },
-  "Enable Cheats 🔮": { en: "Enable Cheats 🔮", ru: "Разрешить читы 🔮" },
+  "Additional 🌟": { en: "Additional", ru: "Дополнительно" },
+  "Enable Cheats 🔮": { en: "Enable cheats", ru: "Разрешить читы" },
   "Opens the menu for adjusting target offset and radius": { en: "Opens the menu for adjusting target offset and radius", ru: "Открывает меню настройки смещения и радиуса цели" },
-  "Special Case 🎁": { en: "Special Case 🎁", ru: "Специальный кейс 🎁" },
+  "Special Case 🎁": { en: "Special case", ru: "Специальный кейс" },
   "Random rewards / odds": { en: "Random rewards / odds", ru: "Случайные награды / шансы" },
   Standard: { en: "Standard", ru: "Стандартные" },
   Better: { en: "Better", ru: "Повышенные" },
@@ -112,13 +115,13 @@ const translations: Record<string, { en: string; ru: string }> = {
   "North America": { en: "North America", ru: "Северная Америка" },
   Oceania: { en: "Oceania", ru: "Океания" },
   "South America": { en: "South America", ru: "Южная Америка" },
-  "You scored {score} points": { en: "You scored {score} points!", ru: "Вы набрали {score} очков!" },
-  "Winner: {name}": { en: "{name} wins!", ru: "Победитель: {name}!" },
+  "You scored {score} points": { en: "You scored {score} points", ru: "Вы набрали {score} очков" },
+  "Winner: {name}": { en: "{name} wins", ru: "Победитель: {name}" },
   "It's a tie: {names}": { en: "It's a tie: {names}", ru: "Ничья: {names}" },
   "Play solo": { en: "Play solo", ru: "Играть одному" },
   "Start game": { en: "Start game", ru: "Начать игру" },
   "Start 1v1 Duel": { en: "Start 1v1 Duel", ru: "Начать дуэль 1 на 1" },
-  "You're alone in the room. Guess locations picked by the server. Invite a friend to compete!": { en: "You're alone in the room. Guess locations picked by the server. Invite a friend to compete!", ru: "Вы пока одни. Угадывайте места, выбранные сервером. Пригласите друга для соревнования!" },
+  "You're alone in the room. Guess locations picked by the server. Invite a friend to compete!": { en: "You're alone in the room. Guess locations picked by the server, or invite a friend to compete.", ru: "Вы пока одни. Угадывайте места, выбранные сервером, или пригласите друга для соревнования." },
   "Waiting for the host to start the game…": { en: "Waiting for the host to start the game…", ru: "Ожидание начала игры от ведущего…" },
   "Close dialog": { en: "Close dialog", ru: "Закрыть окно" },
   "Scan to join": { en: "Scan to join", ru: "Отсканируйте для входа" },
@@ -126,11 +129,14 @@ const translations: Record<string, { en: string; ru: string }> = {
   " min ": { en: " min ", ru: " мин " },
   " min": { en: " min", ru: " мин" },
   " sec": { en: " sec", ru: " сек" },
-  "You're hidden 🫣": { en: "You're hidden 🫣", ru: "Вы спрятались 🫣" },
+  "You're hidden 🫣": { en: "You're hidden", ru: "Вы спрятались" },
   "Waiting for everyone to pick a hiding spot.": { en: "Waiting for everyone to pick a hiding spot.", ru: "Ждём, пока все выберут место для укрытия." },
   "Players hidden": { en: "Players hidden", ru: "Игроки спрятались" },
   ready: { en: "ready", ru: "готов" },
   hidden: { en: "hidden", ru: "спрятался" },
+  guessed: { en: "guessed", ru: "ответил" },
+  "searching…": { en: "searching…", ru: "ищет…" },
+  Live: { en: "Live", ru: "Эфир" },
   offline: { en: "offline", ru: "не в сети" },
   host: { en: "host", ru: "ведущий" },
   "Hiding spots": { en: "Hiding spots", ru: "Места укрытия" },
@@ -153,16 +159,16 @@ const translations: Record<string, { en: string; ru: string }> = {
   "Click the map to place your guess.": { en: "Click the map to place your guess.", ru: "Нажмите на карту, чтобы отметить место." },
   "Lock it in?": { en: "Lock it in?", ru: "Подтвердить догадку?" },
   "Guess here": { en: "Guess here", ru: "Подтвердить" },
-  "Everyone's hunting for you 🔎": { en: "Everyone's hunting for you 🔎", ru: "Все ищут вас 🔎" },
+  "Everyone's hunting for you 🔎": { en: "Everyone's hunting for you", ru: "Все ищут вас" },
   "Sit tight while the others guess your hiding spot.": { en: "Sit tight while the others guess your hiding spot.", ru: "Оставайтесь на месте, пока остальные ищут вас." },
-  "Guess locked in ✅": { en: "Guess locked in ✅", ru: "Догадка принята ✅" },
+  "Guess locked in ✅": { en: "Guess locked in", ru: "Догадка принята" },
   "Waiting for the other hunters to lock in.": { en: "Waiting for the other hunters to lock in.", ru: "Ждём догадки остальных игроков." },
   "Guesses in": { en: "Guesses in", ru: "Догадки" },
   "Watching": { en: "Watching", ru: "Смотрим за" },
   "Live guesses": { en: "Live guesses", ru: "Живые догадки" },
   "Waiting for the others.": { en: "Waiting for the others.", ru: "Ждём остальных." },
   "Your hiding spot": { en: "Your hiding spot", ru: "Ваше место укрытия" },
-  "First guess in!": { en: "First guess in! 15s remaining", ru: "Первый ответ! Осталось 15 сек" },
+  "First guess in!": { en: "First guess in — 15s remaining", ru: "Первый ответ — осталось 15 сек" },
   "Choose a hunter": { en: "Choose a hunter", ru: "Выберите игрока" },
   "live hunter view": { en: "live hunter view", ru: "экран игрока в реальном времени" },
   "Loading hunter's Street View…": { en: "Loading hunter's Street View…", ru: "Загрузка Street View игрока…" },
@@ -172,8 +178,8 @@ const translations: Record<string, { en: string; ru: string }> = {
   "Hunters' guesses": { en: "Hunters' guesses", ru: "Догадки игроков" },
   "Tallying the round…": { en: "Tallying the round…", ru: "Подсчитываем результаты…" },
   "The real spot": { en: "The real spot", ru: "Настоящее место" },
-  "This was the spot 📍": { en: "This was the spot 📍", ru: "Это было настоящее место 📍" },
-  " was hiding here 📍": { en: " was hiding here 📍", ru: " спрятался здесь 📍" },
+  "This was the spot 📍": { en: "This was the spot", ru: "Это было настоящее место" },
+  " was hiding here 📍": { en: " was hiding here", ru: " спрятался здесь" },
   "Round": { en: "Round", ru: "Раунд" },
   "of": { en: "of", ru: "из" },
   "This round's guesses": { en: "This round's guesses", ru: "Догадки этого раунда" },
@@ -201,11 +207,11 @@ const translations: Record<string, { en: string; ru: string }> = {
   "Enter your name...": { en: "Enter your name...", ru: "Введите имя..." },
   "Choose avatar": { en: "Choose avatar", ru: "Выберите аватар" },
   "Join": { en: "Join", ru: "Присоединиться" },
-  "Round started!": { en: "Round started!", ru: "Раунд начался!" },
+  "Round started!": { en: "Round started", ru: "Раунд начался" },
   "Created by": { en: "Created by", ru: "Создатель" },
   "source code on GitHub": { en: "source code on GitHub", ru: "исходный код на GitHub" },
   "Back on": { en: "Back on", ru: "Снова доступно" },
-  "Out of map budget 🌍": { en: "Monthly usage allowance reached 🌍", ru: "Месячный лимит использования исчерпан 🌍" },
+  "Out of map budget 🌍": { en: "Monthly usage allowance reached", ru: "Месячный лимит использования исчерпан" },
   "This game can't start — the month's Google Maps budget just ran out.": { en: "This game can't start — this server's monthly usage allowance has been reached.", ru: "Игра не может начаться — месячный лимит этого сервера исчерпан." },
   "World Seek has used up this month's Google Maps budget.": { en: "This server has reached its monthly Google Maps usage allowance.", ru: "Этот сервер достиг месячного лимита использования Google Maps." },
   "The server uses an estimated monthly Google Maps usage allowance. This is separate from your actual Google Cloud bill. The allowance resets on the 1st.": { en: "The server uses an estimated monthly Google Maps usage allowance. This is separate from your actual Google Cloud bill. The allowance resets on the 1st.", ru: "Сервер использует расчетный месячный лимит Google Maps. Он не отражает фактический счет Google Cloud. Лимит обновляется первого числа." },
@@ -214,7 +220,7 @@ const translations: Record<string, { en: string; ru: string }> = {
   "Background music": { en: "Background music", ru: "Фоновая музыка" },
   "Background music volume": { en: "Background music volume", ru: "Громкость фоновой музыки" },
   "Add your MP3 at public/music/background.mp3 (3–10 MB recommended).": { en: "Add your MP3 at public/music/background.mp3 (3–10 MB recommended).", ru: "Добавьте MP3 в public/music/background.mp3 (рекомендуется 3–10 МБ)." },
-  "started!": { en: "started!", ru: "начался!" },
+  "started!": { en: "started", ru: "начался" },
   "real hiding spot": { en: "real hiding spot", ru: "настоящее место укрытия" },
   "Back": { en: "Back", ru: "Назад" },
   "Back to start": { en: "Back to start", ru: "К началу" },
@@ -246,7 +252,7 @@ const translations: Record<string, { en: string; ru: string }> = {
   "Mute": { en: "Mute", ru: "Без звука" },
   "No audio transmitted": { en: "No audio transmitted", ru: "Звук не передаётся" },
   "What happened": { en: "What happened", ru: "Что произошло" },
-  "Play it anyway 🛠️": { en: "Play it anyway 🛠️", ru: "Запустите свою версию 🛠️" },
+  "Play it anyway 🛠️": { en: "Run your own copy", ru: "Запустите свою версию" },
   "Get the source code": { en: "Get the source code", ru: "Получить исходный код" },
   "English": { en: "English", ru: "Английский" },
   "Russian": { en: "Russian", ru: "Русский" },
@@ -389,7 +395,35 @@ const translations: Record<string, { en: string; ru: string }> = {
   Guesses: { en: "Guesses", ru: "Догадки" },
   "Reconnecting...": { en: "Reconnecting...", ru: "Переподключение..." },
   "Checking selected map...": { en: "Checking selected map...", ru: "Проверяем выбранную карту..." },
+  "Checking selected map…": { en: "Checking selected map…", ru: "Проверяем выбранную карту…" },
   "Requesting mic access...": { en: "Requesting mic access...", ru: "Запрашиваем доступ к микрофону..." },
+  Cycle: { en: "Cycle", ru: "Цикл" },
+  "No points scored": { en: "No points scored", ru: "Никто не набрал очков" },
+  Solo: { en: "Solo", ru: "Одиночная игра" },
+  "You were removed from this room.": {
+    en: "You were removed from this room.",
+    ru: "Вы были исключены из этой комнаты.",
+  },
+  Voted: { en: "Voted", ru: "Голос учтён" },
+  Eliminated: { en: "Eliminated", ru: "Выбыл" },
+  "You have been eliminated — watching remaining players.": {
+    en: "You have been eliminated — watching remaining players.",
+    ru: "Вы выбыли — наблюдаете за оставшимися игроками.",
+  },
+  "Communication 💬": { en: "Communication", ru: "Общение" },
+  "In-game text messages and system notices": {
+    en: "In-game text messages and system notices",
+    ru: "Текстовые сообщения и системные уведомления",
+  },
+  "Real-time WebRTC voice channel": {
+    en: "Real-time WebRTC voice channel",
+    ru: "Голосовой канал WebRTC в реальном времени",
+  },
+  "from the location": { en: "from the location", ru: "от настоящего места" },
+  "Your guess": { en: "Your guess", ru: "Ваша догадка" },
+  "Perfect!": { en: "Perfect!", ru: "Идеально!" },
+  "No damage": { en: "No damage", ru: "Без урона" },
+  "No guess submitted": { en: "No guess submitted", ru: "Догадка не отправлена" },
 };
 
 interface LanguageContextValue {
@@ -408,8 +442,12 @@ export function LanguageProvider(props: { children: ReactNode }) {
   const [language, setLanguageState] = useState<Language>("en");
 
   useEffect(() => {
-    const stored = window.localStorage.getItem("world-seek-language");
-    if (stored === "en" || stored === "ru") setLanguageState(stored);
+    try {
+      const stored = window.localStorage.getItem("world-seek-language");
+      if (stored === "en" || stored === "ru") setLanguageState(stored);
+    } catch {
+      // Storage blocked (e.g. strict private browsing).
+    }
   }, []);
 
   useEffect(() => {
@@ -417,7 +455,11 @@ export function LanguageProvider(props: { children: ReactNode }) {
   }, [language]);
 
   function setLanguage(next: Language) {
-    window.localStorage.setItem("world-seek-language", next);
+    try {
+      window.localStorage.setItem("world-seek-language", next);
+    } catch {
+      // Ignore storage errors and still switch language for this session.
+    }
     setLanguageState(next);
   }
 

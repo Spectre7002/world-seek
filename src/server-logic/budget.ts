@@ -1,6 +1,9 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 
 // Informational Google Maps usage reporting.
 //
@@ -71,19 +74,22 @@ function findGcloudCommand(): string {
   );
 }
 
-function printGcloudAccessToken(): string {
+async function printGcloudAccessToken(): Promise<string> {
   const command = findGcloudCommand();
   try {
     if (process.platform === "win32") {
-      return execFileSync(
+      const { stdout } = await execFileAsync(
         process.env.ComSpec || "cmd.exe",
         ["/d", "/c", command, "auth", "print-access-token"],
-        { encoding: "utf8" },
-      ).trim();
+        { encoding: "utf8", timeout: 8000 },
+      );
+      return stdout.trim();
     }
-    return execFileSync(command, ["auth", "print-access-token"], {
+    const { stdout } = await execFileAsync(command, ["auth", "print-access-token"], {
       encoding: "utf8",
-    }).trim();
+      timeout: 8000,
+    });
+    return stdout.trim();
   } catch (error) {
     console.error(
       `[budget] gcloud token command failed (platform=${process.platform}, ` +
@@ -129,8 +135,13 @@ async function readMonthlyApiUsage(
 
     const result = (await response.json()) as MonitoringResponse;
     for (const series of result.timeSeries ?? []) {
-      const isMapService =
-        series.resource?.labels?.service === "maps-backend.googleapis.com";
+      const service = series.resource?.labels?.service ?? "";
+      const isMapService = service === "maps-backend.googleapis.com";
+      const isPanoService =
+        service === "street-view-image-backend.googleapis.com" ||
+        service === "streetviewpublish.googleapis.com" ||
+        service === "tile.googleapis.com";
+      if (!isMapService && !isPanoService) continue;
       for (const point of series.points ?? []) {
         const value = Number(point.value?.int64Value);
         if (!Number.isSafeInteger(value) || value < 0) {
@@ -157,7 +168,7 @@ export async function logBudgetAtBoot(): Promise<void> {
       new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)),
     );
     const endTime = utcTimestamp(now);
-    const accessToken = printGcloudAccessToken();
+    const accessToken = await printGcloudAccessToken();
     if (!accessToken) {
       throw new Error("gcloud returned an empty access token");
     }

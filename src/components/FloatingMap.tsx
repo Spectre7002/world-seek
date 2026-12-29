@@ -1,7 +1,8 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { PointerEvent, ReactNode } from "react";
+import { GripHorizontal } from "lucide-react";
 
 interface Props {
   title: string;
@@ -17,8 +18,24 @@ interface DragState {
 }
 
 export default function FloatingMap(props: Props) {
+  const sectionRef = useRef<HTMLElement>(null);
   const [position, setPosition] = useState<{ left: number; top: number } | null>(null);
   const dragRef = useRef<DragState | null>(null);
+
+  useEffect(() => {
+    if (!position) return;
+    function clampToViewport() {
+      setPosition((prev) => {
+        if (!prev) return prev;
+        const left = Math.max(8, Math.min(window.innerWidth - 180, prev.left));
+        const top = Math.max(8, Math.min(window.innerHeight - 140, prev.top));
+        if (left === prev.left && top === prev.top) return prev;
+        return { left, top };
+      });
+    }
+    window.addEventListener("resize", clampToViewport);
+    return () => window.removeEventListener("resize", clampToViewport);
+  }, [position]);
 
   function startDrag(event: PointerEvent<HTMLDivElement>) {
     if (event.button !== 0 || (event.target as HTMLElement).closest("button")) return;
@@ -58,8 +75,20 @@ export default function FloatingMap(props: Props) {
 
   return (
     <section
+      ref={sectionRef}
       className={`floating-map${props.className ? " " + props.className : ""}`}
-      style={position ? { left: position.left, top: position.top, right: "auto", bottom: "auto" } : undefined}
+      style={
+        position
+          ? {
+              left: position.left,
+              top: position.top,
+              right: "auto",
+              bottom: "auto",
+              ...(sectionRef.current?.style.width ? { width: sectionRef.current.style.width } : {}),
+              ...(sectionRef.current?.style.height ? { height: sectionRef.current.style.height } : {}),
+            }
+          : undefined
+      }
     >
       <div
         className="floating-map-header"
@@ -69,7 +98,9 @@ export default function FloatingMap(props: Props) {
         onPointerCancel={stopDrag}
       >
         <span>{props.title}</span>
-        <span className="floating-map-grip" aria-hidden="true">⠿</span>
+        <span className="floating-map-grip" aria-hidden="true">
+          <GripHorizontal size={16} strokeWidth={1.5} />
+        </span>
       </div>
       <div className="floating-map-content">{props.children}</div>
     </section>

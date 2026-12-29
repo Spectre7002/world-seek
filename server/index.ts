@@ -1,12 +1,11 @@
 import { createServer } from "http";
 import next from "next";
 import { Server } from "socket.io";
-import { registerHandlers } from "./handlers";
+import { broadcastState, registerHandlers, releaseRoomResources } from "./handlers";
 import { allRooms, roomCount, sweepIdleRooms } from "../src/server-logic/store";
 import { logBudgetAtBoot } from "../src/server-logic/budget";
-import { getNearestLocation } from "../src/server-logic/locations";
+import { getNearestLocation, isAvailableMap } from "../src/server-logic/locations";
 import { tickPhase } from "../src/server-logic/transitions";
-import { projectFor } from "../src/server-logic/projection";
 import { reportError } from "../src/server-logic/logger";
 
 const dev = process.env.NODE_ENV !== "production";
@@ -89,10 +88,12 @@ app.prepare().then(function () {
       return;
     }
     if (req.method === "GET" && requestUrl.pathname === "/api/road-snap") {
-      const ip =
-        (req.headers["x-forwarded-for"] as string | undefined)?.split(",")[0].trim() ||
-        req.socket.remoteAddress ||
-        "unknown";
+      const trustProxy =
+        process.env.TRUST_PROXY === "1" || process.env.TRUST_PROXY === "true";
+      const forwarded = trustProxy
+        ? (req.headers["x-forwarded-for"] as string | undefined)?.split(",")[0].trim()
+        : undefined;
+      const ip = forwarded || req.socket.remoteAddress || "unknown";
       if (!roadSnapAllowed(ip)) {
         res.writeHead(429, { "content-type": "application/json" });
         res.end(JSON.stringify({ ok: false, error: "rate_limited" }));
@@ -106,7 +107,9 @@ app.prepare().then(function () {
         res.end(JSON.stringify({ ok: false, error: "invalid_coordinates" }));
         return;
       }
-      const location = getNearestLocation(lat, lng, "global");
+      const rawMap = requestUrl.searchParams.get("map") || "global";
+      const mapId = isAvailableMap(rawMap) ? rawMap : "global";
+      const location = getNearestLocation(lat, lng, mapId);
       res.writeHead(200, {
         "content-type": "application/json",
         "cache-control": "no-store",
@@ -137,7 +140,9 @@ app.prepare().then(function () {
   registerHandlers(io);
 
   const sweeper = setInterval(function () {
-    const dropped = sweepIdleRooms(IDLE_ROOM_TTL_MS);
+    const dropped = sweepIdleRooms(IDLE_ROOM_TTL_MS, function (code) {
+      releaseRoomResources(io, code);
+    });
     if (dropped > 0) {
       console.log("[sweep] dropped " + dropped + " idle room(s)");
     }
@@ -154,13 +159,8 @@ app.prepare().then(function () {
       const room = rooms[i];
       if (room.deadlineAt == null || now < room.deadlineAt) continue;
       if (!tickPhase(room, now)) continue;
-      // The phase changed: push the new state to everyone still connected.
-      for (let j = 0; j < room.players.length; j++) {
-        const p = room.players[j];
-        if (p.connected && p.socketId) {
-          io.to(p.socketId).emit("state", projectFor(room, p.id));
-        }
-      }
+      // Flush queued system notices and push the updated projection.
+      broadcastState(io, room);
     }
   }, PHASE_TICK_MS);
 

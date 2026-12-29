@@ -17,7 +17,8 @@ import ReactionBar from "./ReactionBar";
 import RoundStartNotice from "./RoundStartNotice";
 import AmbientMusic from "./AmbientMusic";
 import { useLanguage } from "@/lib/language";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
+import { Eye } from "lucide-react";
 
 export default function GameRoom(props: { code: string }) {
   const { t } = useLanguage();
@@ -42,13 +43,22 @@ export default function GameRoom(props: { code: string }) {
   
   // Сохраняем текущий чит, чтобы передать его в результаты
   const [currentCaseHint, setCurrentCaseHint] = useState<any>(null);
+  const prevRoundKeyRef = useRef<number | null>(null);
 
-  // Сбрасываем чит при начале нового раунда
+  // Сбрасываем чит только при смене раунда/хода (roundKey) или уходе в лобби/прятки,
+  // чтобы выход другого игрока (падение guessedCount до 0) не стирал открытый кейс.
   useEffect(() => {
-    if (game.state?.phase === "hiding" || (game.state?.phase === "finding" && game.state.guessedCount === 0)) {
+    const phase = game.state?.phase;
+    const rk = game.state?.roundKey ?? null;
+    if (phase === "lobby" || phase === "hiding") {
       setCurrentCaseHint(null);
+    } else if (rk !== null && prevRoundKeyRef.current !== null && rk !== prevRoundKeyRef.current) {
+      setCurrentCaseHint(game.state?.yourCaseHint ?? null);
+    } else if (game.state?.yourCaseHint && !currentCaseHint) {
+      setCurrentCaseHint(game.state.yourCaseHint);
     }
-  }, [game.state?.phase, game.state?.currentRound, game.state?.guessedCount]);
+    prevRoundKeyRef.current = rk;
+  }, [game.state?.phase, game.state?.roundKey, game.state?.yourCaseHint, currentCaseHint]);
 
 
   if (game.status === "connecting") {
@@ -131,10 +141,18 @@ export default function GameRoom(props: { code: string }) {
         <RoundStartNotice
           key={s.phase + "-" + s.roundKey}
           round={s.currentRound + 1}
+          label={
+            s.phase === "hiding"
+              ? `${t("Cycle")} ${s.currentRound + 1} — ${t("Pick your hiding spot")}`
+              : !s.serverPickedLocation && (s.totalSubRounds ?? 0) > 0
+                ? `${t("Round")} ${s.currentRound + 1}.${(s.subRound ?? 0) + 1} ${t("started!")}`
+                : undefined
+          }
         />
       )}
       <GameMenu
         isGameMaster={s.youAreGameMaster}
+        isSpectator={s.youAreSpectator}
         onLeave={game.leave}
         onClose={game.close}
         onForceAdvance={game.forceAdvance}
@@ -143,6 +161,8 @@ export default function GameRoom(props: { code: string }) {
         youId={s.youId}
         kickVotes={s.kickVotes}
         kickVotesNeeded={s.kickVotesNeeded}
+        kickThresholds={s.kickThresholds}
+        yourKickVotes={s.yourKickVotes}
         onVoteKick={game.voteKick}
       />
       <AmbientMusic active={s.phase === "hiding" || s.phase === "finding"} />
@@ -151,7 +171,10 @@ export default function GameRoom(props: { code: string }) {
       )}
       {s.youAreSpectator && s.phase !== "lobby" && (
         <div className="spectator-banner">
-          👀 {t("Spectating")} — {t("You joined mid-game, so you're watching this one. You'll get a seat in the next game.")}
+          <Eye size={16} strokeWidth={1.5} aria-hidden="true" />
+          <span>
+            {t("Spectating")} — {t("You joined mid-game, so you're watching this one. You'll get a seat in the next game.")}
+          </span>
         </div>
       )}
 

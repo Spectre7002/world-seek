@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { BarChart3, Heart, RotateCcw, Trophy } from "lucide-react";
 import type { PublicState } from "@/shared/types";
 import { emojiUrl } from "@/shared/emojis";
 import RoundHistory from "./RoundHistory";
@@ -9,11 +10,8 @@ import { useLanguage } from "@/lib/language";
 interface Props {
   state: PublicState;
   onReturnToLobby: () => void;
-  /** Host only: restart immediately with the same players and settings. */
   onRematch?: () => void;
 }
-
-const MEDALS = ["🥇", "🥈", "🥉"];
 
 export default function FinalScores(props: Props) {
   const { t } = useLanguage();
@@ -22,11 +20,7 @@ export default function FinalScores(props: Props) {
   const onRematch = props.onRematch;
 
   const isHpMode = state.settings.gameMode === "hp";
-  // Spectators never played, so they must not appear in the standings.
   const seated = state.players.filter((p) => !p.spectator);
-  // HP matches are decided by remaining health, not by points. The server sorts
-  // `players` by totalScore, so re-sort here or the "winner" is just whoever
-  // scored most while being eliminated.
   const ranked = isHpMode
     ? [...seated].sort(
         (a, b) =>
@@ -35,53 +29,84 @@ export default function FinalScores(props: Props) {
           b.totalScore - a.totalScore,
       )
     : seated;
-  const topScore = ranked[0] ? ranked[0].totalScore : 0;
-  const winners = [];
-  for (let i = 0; i < ranked.length; i++) {
-    if (ranked[i].totalScore === topScore && topScore > 0) {
-      winners.push(ranked[i]);
-    }
-  }
+  const top = ranked[0];
+  const topScore = top ? top.totalScore : 0;
+  const winners = isHpMode
+    ? top
+      ? ranked.filter(
+          (p) =>
+            p.hp === top.hp &&
+            (p.guessMultiplier ?? 1) === (top.guessMultiplier ?? 1) &&
+            p.totalScore === top.totalScore,
+        )
+      : []
+    : ranked.filter((p) => p.totalScore === topScore && topScore > 0);
+  const winnerIds = new Set(winners.map((w) => w.id));
 
   let winnerText = "";
   if (isHpMode) {
-    const winner = ranked[0];
-    winnerText = winner
-      ? t("Winner: {name}").replace("{name}", winner.name)
-      : t("Game over");
+    if (winners.length === 0) {
+      winnerText = t("Game over");
+    } else if (winners.length === 1) {
+      winnerText = t("Winner: {name}").replace("{name}", winners[0].name);
+    } else {
+      winnerText = t("It's a tie: {names}").replace(
+        "{names}",
+        winners.map((w) => w.name).join(", "),
+      );
+    }
   } else if (state.solo) {
-    // `solo` is now a genuine single-player game only; HP matches have a winner
-    // and are handled by the branch above.
-    winnerText = t("You scored {score} points").replace("{score}", topScore.toLocaleString());
+    winnerText = t("You scored {score} points").replace(
+      "{score}",
+      topScore.toLocaleString(),
+    );
+  } else if (topScore === 0 || winners.length === 0) {
+    winnerText = t("No points scored");
   } else if (winners.length === 1) {
     winnerText = t("Winner: {name}").replace("{name}", winners[0].name);
   } else {
-    const winnerNames = [];
-    for (let i = 0; i < winners.length; i++) {
-      winnerNames.push(winners[i].name);
-    }
+    const winnerNames = winners.map((w) => w.name);
     winnerText = t("It's a tie: {names}").replace("{names}", winnerNames.join(", "));
   }
 
   return (
     <div className="center-screen">
-      <div className="stack" style={{ width: 460, gap: 20 }}>
-        <div className="stack" style={{ gap: 4 }}>
-          <h1 className="title" style={{ fontSize: 34 }}>
-            🏆 {t("Game over")}
-          </h1>
-          <p className="muted" style={{ margin: 0 }}>
+      <div className="stack" style={{ width: "min(500px, 100%)", gap: 20 }}>
+        <div className="stack" style={{ gap: 6 }}>
+          <div className="row" style={{ gap: 10 }}>
+            <Trophy
+              size={22}
+              strokeWidth={1.5}
+              aria-hidden="true"
+              style={{ color: "var(--accent)" }}
+            />
+            <h1 className="title" style={{ fontSize: 30 }}>
+              {t("Game over")}
+            </h1>
+          </div>
+          <p className="secondary-text" style={{ margin: 0 }}>
             {winnerText}
           </p>
         </div>
 
-        <div className="card stack" style={{ gap: 10 }}>
+        <div className="card stack" style={{ gap: 8 }}>
           {ranked.map(function (p, i) {
+            const isWinRow = winnerIds.has(p.id);
             return (
-              <div key={p.id} className="player-row">
+              <div
+                key={p.id}
+                className={`player-row${isWinRow ? " is-winner" : ""}`}
+              >
                 <div className="row" style={{ gap: 10 }}>
-                  <span style={{ width: 24, fontWeight: "bold" }}>
-                    {MEDALS[i] || i + 1 + "."}
+                  <span
+                    className="mono"
+                    style={{
+                      width: 24,
+                      textAlign: "right",
+                      color: isWinRow ? "var(--accent)" : "var(--text-dim)",
+                    }}
+                  >
+                    {isWinRow ? 1 : i + 1}
                   </span>
                   <span className="roster-avatar" aria-hidden="true">
                     <img className="emoji-img" src={emojiUrl(p.emoji)} alt="" />
@@ -89,10 +114,24 @@ export default function FinalScores(props: Props) {
                   <strong>{p.name}</strong>
                   {p.id === state.youId && <span className="badge">{t("you")}</span>}
                 </div>
-                <strong style={{ fontVariantNumeric: "tabular-nums" }}>
-                  {state.settings.gameMode === "hp"
-                    ? `❤ ${p.hp.toLocaleString()} · ${(p.guessMultiplier ?? 1).toFixed(1)}x`
-                    : p.totalScore.toLocaleString()}
+                <strong
+                  className="mono"
+                  style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+                >
+                  {state.settings.gameMode === "hp" ? (
+                    <>
+                      <Heart
+                        size={14}
+                        strokeWidth={1.5}
+                        aria-hidden="true"
+                        style={{ color: p.hp > 2500 ? "var(--good)" : "var(--danger)" }}
+                      />
+                      <span>{p.hp.toLocaleString()}</span>
+                      <span className="muted">· {(p.guessMultiplier ?? 1).toFixed(1)}x</span>
+                    </>
+                  ) : (
+                    p.totalScore.toLocaleString()
+                  )}
                 </strong>
               </div>
             );
@@ -101,12 +140,13 @@ export default function FinalScores(props: Props) {
 
         <RoundHistory state={state} />
 
-        <div className="row" style={{ gap: 10 }}>
+        <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
           {state.youAreGameMaster ? (
             <>
               {onRematch && (
                 <button type="button" onClick={onRematch} style={{ flex: 1 }}>
-                  🔁 {t("Rematch")}
+                  <RotateCcw size={16} strokeWidth={1.5} aria-hidden="true" />
+                  <span>{t("Rematch")}</span>
                 </button>
               )}
               <button
@@ -119,12 +159,13 @@ export default function FinalScores(props: Props) {
               </button>
             </>
           ) : (
-            <p className="muted" style={{ flex: 1 }}>
+            <p className="muted" style={{ flex: 1, margin: 0 }}>
               {t("Waiting for the host to return to the lobby...")}
             </p>
           )}
-          <Link className="secondary" href="/stats" style={{ textDecoration: "none" }}>
-            {t("Stats")}
+          <Link className="secondary" href="/stats">
+            <BarChart3 size={16} strokeWidth={1.5} aria-hidden="true" />
+            <span>{t("Stats")}</span>
           </Link>
         </div>
       </div>

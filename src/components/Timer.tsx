@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { Clock } from "lucide-react";
 import { playTimeTickSfx } from "@/lib/sfx";
 
 interface Props {
@@ -53,7 +54,7 @@ export default function Timer(props: Props) {
       }
       setTimeLeft(getEffectiveInitial(initialSeconds, capSeconds));
     },
-    [initialSeconds, deadlineAt],
+    [initialSeconds, deadlineAt, capSeconds],
   );
 
   useEffect(
@@ -140,7 +141,10 @@ export default function Timer(props: Props) {
   return (
     <>
       <div className={`timer-badge${isWarning ? " warning" : ""}`}>
-        ⏱️ {mins}:{formattedSecs}
+        <Clock size={14} strokeWidth={1.5} aria-hidden="true" />
+        <span>
+          {mins}:{formattedSecs}
+        </span>
       </div>
       {isCritical && <div className="time-critical-flash" aria-hidden="true" />}
     </>

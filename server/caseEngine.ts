@@ -5,6 +5,7 @@ import type {
 } from "../src/shared/types";
 import { CASE_PITY_MAX, CASE_TIER_KEYS } from "../src/shared/types";
 import { SPELLS } from "../src/shared/spells";
+import { findContainingCountry } from "../src/server-logic/boundaries";
 
 export const RARITY_TIERS = {
   MIL_SPEC: { key: "MIL_SPEC", name: { ru: "Синее (Mil-Spec)", en: "Mil-Spec (Blue)" }, color: "#4b69ff", weights: { standard: 79.92, better_odds: 25.0 } },
@@ -19,9 +20,119 @@ export const RARITY_TIERS = {
 // it too and must not depend on the server layer.
 export { CASE_PITY_MAX };
 
-function getHemisphere(lat: number, lng: number) {
+const CONTINENT_LABELS = {
+  NA: { ru: "Северная Америка", en: "North America" },
+  SA: { ru: "Южная Америка", en: "South America" },
+  EU: { ru: "Европа", en: "Europe" },
+  AS: { ru: "Азия", en: "Asia" },
+  AF: { ru: "Африка", en: "Africa" },
+  OC: { ru: "Океания / Австралия", en: "Oceania / Australia" },
+  AN: { ru: "Антарктида", en: "Antarctica" },
+} as const;
+
+type ContinentCode = keyof typeof CONTINENT_LABELS;
+
+const ISO2_CONTINENT: Record<string, ContinentCode> = {
+  // Europe
+  AD: "EU", AL: "EU", AT: "EU", AX: "EU", BA: "EU", BE: "EU", BG: "EU", BY: "EU",
+  CH: "EU", CY: "EU", CZ: "EU", DE: "EU", DK: "EU", EE: "EU", ES: "EU", FI: "EU",
+  FO: "EU", FR: "EU", GB: "EU", GG: "EU", GI: "EU", GR: "EU", HR: "EU", HU: "EU",
+  IE: "EU", IM: "EU", IS: "EU", IT: "EU", JE: "EU", LI: "EU", LT: "EU", LU: "EU",
+  LV: "EU", MC: "EU", MD: "EU", ME: "EU", MK: "EU", MT: "EU", NL: "EU", NO: "EU",
+  PL: "EU", PT: "EU", RO: "EU", RS: "EU", RU: "EU", SE: "EU", SI: "EU", SJ: "EU",
+  SK: "EU", SM: "EU", UA: "EU", VA: "EU", XK: "EU",
+  // Asia
+  AE: "AS", AF: "AS", AM: "AS", AZ: "AS", BD: "AS", BH: "AS", BN: "AS", BT: "AS",
+  CC: "AS", CN: "AS", CX: "AS", GE: "AS", HK: "AS", ID: "AS", IL: "AS", IN: "AS",
+  IO: "AS", IQ: "AS", IR: "AS", JO: "AS", JP: "AS", KG: "AS", KH: "AS", KP: "AS",
+  KR: "AS", KW: "AS", KZ: "AS", LA: "AS", LB: "AS", LK: "AS", MM: "AS", MN: "AS",
+  MO: "AS", MV: "AS", MY: "AS", NP: "AS", OM: "AS", PH: "AS", PK: "AS", PS: "AS",
+  QA: "AS", SA: "AS", SG: "AS", SY: "AS", TH: "AS", TJ: "AS", TL: "AS", TM: "AS",
+  TR: "AS", TW: "AS", "CN-TW": "AS", UZ: "AS", VN: "AS", YE: "AS",
+  // Africa
+  AO: "AF", BF: "AF", BI: "AF", BJ: "AF", BW: "AF", CD: "AF", CF: "AF", CG: "AF",
+  CI: "AF", CM: "AF", CV: "AF", DJ: "AF", DZ: "AF", EG: "AF", EH: "AF", ER: "AF",
+  ET: "AF", GA: "AF", GH: "AF", GM: "AF", GN: "AF", GQ: "AF", GW: "AF", KE: "AF",
+  KM: "AF", LR: "AF", LS: "AF", LY: "AF", MA: "AF", MG: "AF", ML: "AF", MR: "AF",
+  MU: "AF", MW: "AF", MZ: "AF", NA: "AF", NE: "AF", NG: "AF", RE: "AF", RW: "AF",
+  SC: "AF", SD: "AF", SH: "AF", SL: "AF", SN: "AF", SO: "AF", SS: "AF", ST: "AF",
+  SZ: "AF", TD: "AF", TG: "AF", TN: "AF", TZ: "AF", UG: "AF", YT: "AF", ZA: "AF",
+  ZM: "AF", ZW: "AF",
+  // North & Central America + Caribbean
+  AG: "NA", AI: "NA", AW: "NA", BB: "NA", BL: "NA", BM: "NA", BQ: "NA", BS: "NA",
+  BZ: "NA", CA: "NA", CR: "NA", CU: "NA", CW: "NA", DM: "NA", DO: "NA", GD: "NA",
+  GL: "NA", GP: "NA", GT: "NA", HN: "NA", HT: "NA", JM: "NA", KN: "NA", KY: "NA",
+  LC: "NA", MF: "NA", MQ: "NA", MS: "NA", MX: "NA", NI: "NA", PA: "NA", PM: "NA",
+  PR: "NA", SV: "NA", SX: "NA", TC: "NA", TT: "NA", US: "NA", VC: "NA", VG: "NA",
+  VI: "NA",
+  // South America
+  AR: "SA", BO: "SA", BR: "SA", CL: "SA", CO: "SA", EC: "SA", FK: "SA", GF: "SA",
+  GY: "SA", PE: "SA", PY: "SA", SR: "SA", UY: "SA", VE: "SA",
+  // Oceania
+  AS: "OC", AU: "OC", CK: "OC", FJ: "OC", FM: "OC", GU: "OC", KI: "OC", MH: "OC",
+  MP: "OC", NC: "OC", NF: "OC", NR: "OC", NU: "OC", NZ: "OC", PF: "OC", PG: "OC",
+  PN: "OC", PW: "OC", SB: "OC", TK: "OC", TO: "OC", TV: "OC", UM: "OC", VU: "OC",
+  WF: "OC", WS: "OC",
+  // Antarctica
+  AQ: "AN",
+};
+
+const NAME_CONTINENT_FALLBACK: Record<string, ContinentCode> = {
+  France: "EU",
+  Norway: "EU",
+  Kosovo: "EU",
+  Taiwan: "AS",
+  "Northern Cyprus": "EU",
+  "Cyprus No Mans Area": "EU",
+  "Akrotiri Sovereign Base Area": "EU",
+  "Dhekelia Sovereign Base Area": "EU",
+  Somaliland: "AF",
+  "Bir Tawil": "AF",
+  "US Naval Base Guantanamo Bay": "NA",
+  "Clipperton Island": "NA",
+  "Bajo Nuevo Bank (Petrel Is.)": "NA",
+  "Serranilla Bank": "NA",
+  "Brazilian Island": "SA",
+  "Southern Patagonian Ice Field": "SA",
+  "Baykonur Cosmodrome": "AS",
+  "Siachen Glacier": "AS",
+  "Indian Ocean Territories": "AS",
+  "Spratly Islands": "AS",
+  "Scarborough Reef": "AS",
+  "Coral Sea Islands": "OC",
+  "Ashmore and Cartier Islands": "OC",
+};
+
+const EARTH_RADIUS_M = 6_371_000;
+
+/**
+ * Great-circle destination from (lat, lng) by `distanceMeters` along `bearingRad`.
+ * Avoids flat-earth `1 / cos(lat)` blow-ups near the poles and always wraps
+ * coordinates into valid `[-90, 90]` latitude and `[-180, 180]` longitude.
+ */
+function offsetLatLng(
+  lat: number,
+  lng: number,
+  distanceMeters: number,
+  bearingRad: number,
+): { lat: number; lng: number } {
+  const angular = distanceMeters / EARTH_RADIUS_M;
+  const lat1 = (lat * Math.PI) / 180;
+  const lng1 = (lng * Math.PI) / 180;
+  const sinLat2 =
+    Math.sin(lat1) * Math.cos(angular) +
+    Math.cos(lat1) * Math.sin(angular) * Math.cos(bearingRad);
+  const lat2 = Math.asin(Math.max(-1, Math.min(1, sinLat2)));
+  const y = Math.sin(bearingRad) * Math.sin(angular) * Math.cos(lat1);
+  const x = Math.cos(angular) - Math.sin(lat1) * Math.sin(lat2);
+  const lng2 = lng1 + Math.atan2(y, x);
+  const degLat = Math.max(-90, Math.min(90, (lat2 * 180) / Math.PI));
+  const degLng = ((((lng2 * 180) / Math.PI) + 540) % 360) - 180;
+  return { lat: degLat, lng: degLng };
+}
+
+function getHemisphere(lat: number) {
   const ns = lat >= 0 ? { ru: "Северное", en: "Northern" } : { ru: "Южное", en: "Southern" };
-  // Оставляем только северное/южное
   return {
     ru: `${ns.ru} полушарие`,
     en: `${ns.en} Hemisphere`
@@ -29,12 +140,59 @@ function getHemisphere(lat: number, lng: number) {
 }
 
 function getContinent(lat: number, lng: number) {
-  if (lat > 12 && lng >= -170 && lng <= -25) return { ru: "Северная Америка", en: "North America" };
-  if (lat <= 12 && lng >= -90 && lng <= -30) return { ru: "Южная Америка", en: "South America" };
-  if (lat >= 35 && lng >= -10 && lng <= 40) return { ru: "Европа", en: "Europe" };
-  if (lat >= 0 && lng >= 40 && lng <= 180) return { ru: "Азия", en: "Asia" };
-  if (lat >= -35 && lat <= 35 && lng >= -20 && lng <= 55) return { ru: "Африка", en: "Africa" };
-  if (lat <= 10 && lng >= 110 && lng <= 180) return { ru: "Океания / Австралия", en: "Oceania / Australia" };
+  if (lat < -60) return CONTINENT_LABELS.AN;
+
+  // 1. Authoritative country-polygon lookup whenever countries.geojson is loaded.
+  const feature = findContainingCountry(lat, lng);
+  if (feature?.properties) {
+    const rawCode = (
+      feature.properties["ISO3166-1-Alpha-2"] ??
+      feature.properties.ISO_A2 ??
+      feature.properties.ISO_A2_EH ??
+      ""
+    ).toUpperCase();
+    const name = feature.properties.name ?? "";
+
+    // Overseas territories inside multi-continent sovereign MultiPolygons:
+    // classify by actual geographic position rather than European/North American capital.
+    if (rawCode === "FR" || name === "France") {
+      if (lat < 10 && lng < -45) return CONTINENT_LABELS.SA; // French Guiana
+      if (lat >= 10 && lng < -45) return CONTINENT_LABELS.NA; // Caribbean / Saint-Pierre & Miquelon
+      if (lat < 0 && lng > 35 && lng < 65) return CONTINENT_LABELS.AF; // Réunion / Mayotte
+      if (lng > 130 || lng < -120) return CONTINENT_LABELS.OC; // Pacific territories
+    }
+    if ((rawCode === "US" || name === "United States of America") && ((lng < -150 && lat < 30) || lng > 140)) {
+      return CONTINENT_LABELS.OC; // Hawaii / Guam / CNMI
+    }
+    if ((rawCode === "NO" || name === "Norway") && lat < -40) {
+      return CONTINENT_LABELS.AN; // Bouvet Island
+    }
+    // Asian Russia east of the Urals (~60°E) is geographically Asia even though ISO RU maps to EU.
+    if (rawCode === "RU" && lng >= 60) return CONTINENT_LABELS.AS;
+    if (rawCode && rawCode !== "-99" && ISO2_CONTINENT[rawCode]) {
+      return CONTINENT_LABELS[ISO2_CONTINENT[rawCode]];
+    }
+    const byName = name ? NAME_CONTINENT_FALLBACK[name] : undefined;
+    if (byName) return CONTINENT_LABELS[byName];
+  }
+
+  // 2. Clean geographic fallback for coastal islands / unit tests without GeoJSON.
+  if (lat >= 36 && lng >= -32 && lng < 60) return CONTINENT_LABELS.EU;
+  if (lat >= 34.5 && lng >= 19 && lng <= 36) return CONTINENT_LABELS.EU; // Crete / Cyprus
+  // Middle East & Arabian Peninsula before Africa so IL/JO/LB/SA/AE/OM/YE map to Asia.
+  if (lat >= 12 && lat < 42 && lng >= 34.2 && lng <= 60 && !(lat < 30 && lng < 34.9)) {
+    // Exclude Horn of Africa south of Gulf of Aden (lat < 12.5, lng < 51.5).
+    if (!(lat < 12.6 && lng < 51.5)) return CONTINENT_LABELS.AS;
+  }
+  if (lat >= -36 && lat < 37.5 && lng >= -26 && lng <= 58) return CONTINENT_LABELS.AF;
+  // Maritime SE Asia (Indonesia, Malaysia, Timor) before Oceania.
+  if (lat >= -11 && lat < 25 && lng >= 94 && lng < 130) return CONTINENT_LABELS.AS;
+  if (lat >= 0 && lng >= 58 && lng <= 180) return CONTINENT_LABELS.AS;
+  // Americas: Central America (Panama west of -77.2°, lat >= 7.2°) vs South America.
+  if (lat > 13 && lng >= -172 && lng <= -25) return CONTINENT_LABELS.NA;
+  if (lat >= 7.2 && lng >= -120 && lng <= -77.2) return CONTINENT_LABELS.NA;
+  if (lat <= 13 && lng >= -93 && lng <= -30) return CONTINENT_LABELS.SA;
+  if (lat <= 25 && (lng >= 110 || lng <= -130)) return CONTINENT_LABELS.OC;
   return { ru: "Океания / Другой регион", en: "Oceania / Other" };
 }
 
@@ -61,8 +219,8 @@ const CLASSIC_CASE_ITEMS: CaseItem[] = [
     key: "hemisphere",
     tier: RARITY_TIERS.MIL_SPEC,
     itemName: { ru: "Полушарие", en: "Hemisphere" },
-    generate: (lat: number, lng: number): Partial<CaseHintData> => {
-      const hemi = getHemisphere(lat, lng);
+    generate: (lat: number): Partial<CaseHintData> => {
+      const hemi = getHemisphere(lat);
       return { hintTitle: { ru: "Полушарие", en: "Hemisphere" }, hintValue: hemi };
     }
   },
@@ -74,12 +232,11 @@ const CLASSIC_CASE_ITEMS: CaseItem[] = [
       const radiusMeters = 2500000;
       const angle = Math.random() * Math.PI * 2;
       const r = Math.random() * (radiusMeters * 0.5);
-      const centerLat = lat + (r / 111320) * Math.cos(angle);
-      const centerLng = lng + (r / (111320 * Math.cos(lat * (Math.PI / 180)))) * Math.sin(angle);
+      const center = offsetLatLng(lat, lng, r, angle);
       return {
         hintTitle: { ru: "Зона поиска 2500 км", en: "Search Zone 2500 km" },
         hintValue: { ru: "Радиус 2500 км", en: "Radius 2500 km" },
-        circle: { center: { lat: centerLat, lng: centerLng }, radiusMeters }
+        circle: { center, radiusMeters }
       };
     }
   },
@@ -90,7 +247,7 @@ const CLASSIC_CASE_ITEMS: CaseItem[] = [
     tier: RARITY_TIERS.RESTRICTED,
     itemName: { ru: "Зона Широты (10°)", en: "Latitude Zone (10°)" },
     generate: (lat: number): Partial<CaseHintData> => {
-      const min = Math.floor(lat / 10) * 10;
+      const min = Math.max(-90, Math.min(80, Math.floor(lat / 10) * 10));
       const max = min + 10;
       return {
         hintTitle: { ru: "Полоса широты 10°", en: "10° Latitude Band" },
@@ -104,7 +261,8 @@ const CLASSIC_CASE_ITEMS: CaseItem[] = [
     tier: RARITY_TIERS.RESTRICTED,
     itemName: { ru: "Зона Долготы (15°)", en: "Longitude Zone (15°)" },
     generate: (_: number, lng: number): Partial<CaseHintData> => {
-      const min = Math.floor(lng / 15) * 15;
+      const normLng = ((((lng + 180) % 360) + 360) % 360) - 180;
+      const min = Math.max(-180, Math.min(165, Math.floor(normLng / 15) * 15));
       const max = min + 15;
       return {
         hintTitle: { ru: "Полоса долготы 15°", en: "15° Longitude Band" },
@@ -121,12 +279,11 @@ const CLASSIC_CASE_ITEMS: CaseItem[] = [
       const radiusMeters = 1500000;
       const angle = Math.random() * Math.PI * 2;
       const r = Math.random() * (radiusMeters * 0.5);
-      const centerLat = lat + (r / 111320) * Math.cos(angle);
-      const centerLng = lng + (r / (111320 * Math.cos(lat * (Math.PI / 180)))) * Math.sin(angle);
+      const center = offsetLatLng(lat, lng, r, angle);
       return {
         hintTitle: { ru: "Зона поиска 1500 км", en: "Search Zone 1500 km" },
         hintValue: { ru: "Радиус 1500 км", en: "Radius 1500 km" },
-        circle: { center: { lat: centerLat, lng: centerLng }, radiusMeters }
+        circle: { center, radiusMeters }
       };
     }
   },
@@ -134,22 +291,20 @@ const CLASSIC_CASE_ITEMS: CaseItem[] = [
     key: "spell-omen",
     tier: RARITY_TIERS.RESTRICTED,
     itemName: SPELLS.omen.name,
-    generate: (lat: number, lng: number): Partial<CaseHintData> => ({
+    generate: (): Partial<CaseHintData> => ({
       hintTitle: { ru: "Заклинание", en: "Spell" },
       hintValue: { ru: "OMEN", en: "OMEN" },
       spell: "omen",
-      spellTarget: { lat, lng }
     })
   },
   {
     key: "spell-compass",
     tier: RARITY_TIERS.RESTRICTED,
     itemName: SPELLS.compass.name,
-    generate: (lat: number, lng: number): Partial<CaseHintData> => ({
+    generate: (): Partial<CaseHintData> => ({
       hintTitle: { ru: "Заклинание", en: "Spell" },
       hintValue: { ru: "COMPASS", en: "COMPASS" },
       spell: "compass",
-      spellTarget: { lat, lng }
     })
   },
 
@@ -162,12 +317,11 @@ const CLASSIC_CASE_ITEMS: CaseItem[] = [
       const radiusMeters = 750000;
       const angle = Math.random() * Math.PI * 2;
       const r = Math.random() * (radiusMeters * 0.5);
-      const centerLat = lat + (r / 111320) * Math.cos(angle);
-      const centerLng = lng + (r / (111320 * Math.cos(lat * (Math.PI / 180)))) * Math.sin(angle);
+      const center = offsetLatLng(lat, lng, r, angle);
       return {
         hintTitle: { ru: "Узкий радиус 750 км", en: "Narrow Radius 750 km" },
         hintValue: { ru: "Радиус 750 км", en: "Radius 750 km" },
-        circle: { center: { lat: centerLat, lng: centerLng }, radiusMeters }
+        circle: { center, radiusMeters }
       };
     }
   },
@@ -179,7 +333,7 @@ const CLASSIC_CASE_ITEMS: CaseItem[] = [
       return {
         hintTitle: { ru: "Точная Широта (Горизонталь)", en: "Exact Latitude (Horizontal)" },
         hintValue: { ru: `Широта: ${lat.toFixed(4)}°`, en: `Latitude: ${lat.toFixed(4)}°` },
-        band: { min: lat - 0.001, max: lat + 0.001, axis: "lat" }
+        band: { min: Math.max(-90, lat - 0.001), max: Math.min(90, lat + 0.001), axis: "lat" }
       };
     }
   },
@@ -191,7 +345,7 @@ const CLASSIC_CASE_ITEMS: CaseItem[] = [
       return {
         hintTitle: { ru: "Точная Долгота (Вертикаль)", en: "Exact Longitude (Vertical)" },
         hintValue: { ru: `Долгота: ${lng.toFixed(4)}°`, en: `Longitude: ${lng.toFixed(4)}°` },
-        band: { min: lng - 0.001, max: lng + 0.001, axis: "lng" }
+        band: { min: Math.max(-180, lng - 0.001), max: Math.min(180, lng + 0.001), axis: "lng" }
       };
     }
   },
@@ -199,44 +353,40 @@ const CLASSIC_CASE_ITEMS: CaseItem[] = [
     key: "spell-arrow",
     tier: RARITY_TIERS.CLASSIFIED,
     itemName: SPELLS.arrow.name,
-    generate: (lat: number, lng: number): Partial<CaseHintData> => ({
+    generate: (): Partial<CaseHintData> => ({
       hintTitle: { ru: "Заклинание", en: "Spell" },
       hintValue: { ru: "ARROW", en: "ARROW" },
       spell: "arrow",
-      spellTarget: { lat, lng }
     })
   },
   {
     key: "spell-scry",
     tier: RARITY_TIERS.CLASSIFIED,
     itemName: SPELLS.scry.name,
-    generate: (lat: number, lng: number): Partial<CaseHintData> => ({
+    generate: (): Partial<CaseHintData> => ({
       hintTitle: { ru: "Заклинание", en: "Spell" },
       hintValue: { ru: "SCRY", en: "SCRY" },
       spell: "scry",
-      spellTarget: { lat, lng }
     })
   },
   {
     key: "spell-echo",
     tier: RARITY_TIERS.CLASSIFIED,
     itemName: SPELLS.echo.name,
-    generate: (lat: number, lng: number): Partial<CaseHintData> => ({
+    generate: (): Partial<CaseHintData> => ({
       hintTitle: { ru: "Заклинание", en: "Spell" },
       hintValue: { ru: "ECHO", en: "ECHO" },
       spell: "echo",
-      spellTarget: { lat, lng }
     })
   },
   {
     key: "spell-heatmap",
     tier: RARITY_TIERS.CLASSIFIED,
     itemName: SPELLS.heatmap.name,
-    generate: (lat: number, lng: number): Partial<CaseHintData> => ({
+    generate: (): Partial<CaseHintData> => ({
       hintTitle: { ru: "Заклинание", en: "Spell" },
       hintValue: { ru: "HEATMAP", en: "HEATMAP" },
       spell: "heatmap",
-      spellTarget: { lat, lng }
     })
   },
 
@@ -249,12 +399,11 @@ const CLASSIC_CASE_ITEMS: CaseItem[] = [
       const radiusMeters = 250000;
       const angle = Math.random() * Math.PI * 2;
       const r = Math.random() * (radiusMeters * 0.5);
-      const centerLat = lat + (r / 111320) * Math.cos(angle);
-      const centerLng = lng + (r / (111320 * Math.cos(lat * (Math.PI / 180)))) * Math.sin(angle);
+      const center = offsetLatLng(lat, lng, r, angle);
       return {
         hintTitle: { ru: "Точный радиус 250 км", en: "Precise Radius 250 km" },
         hintValue: { ru: "Радиус 250 км", en: "Radius 250 km" },
-        circle: { center: { lat: centerLat, lng: centerLng }, radiusMeters }
+        circle: { center, radiusMeters }
       };
     }
   },
@@ -276,11 +425,10 @@ const CLASSIC_CASE_ITEMS: CaseItem[] = [
     key: "spell-freeze",
     tier: RARITY_TIERS.COVERT,
     itemName: SPELLS.freeze.name,
-    generate: (lat: number, lng: number): Partial<CaseHintData> => ({
+    generate: (): Partial<CaseHintData> => ({
       hintTitle: { ru: "Заклинание", en: "Spell" },
       hintValue: { ru: "FREEZE", en: "FREEZE" },
       spell: "freeze",
-      spellTarget: { lat, lng }
     })
   },
 
@@ -301,11 +449,10 @@ const CLASSIC_CASE_ITEMS: CaseItem[] = [
     key: "spell-reroll",
     tier: RARITY_TIERS.SPECIAL,
     itemName: SPELLS.reroll.name,
-    generate: (lat: number, lng: number): Partial<CaseHintData> => ({
+    generate: (): Partial<CaseHintData> => ({
       hintTitle: { ru: "Заклинание", en: "Spell" },
       hintValue: { ru: "REROLL", en: "REROLL" },
       spell: "reroll",
-      spellTarget: { lat, lng }
     })
   }
 ];
@@ -317,6 +464,11 @@ export interface SpinOptions {
   pity?: number;
   /** Key of the previous item, so the same item is not handed out twice in a row. */
   lastItem?: string | null;
+  /**
+   * Whether the FREEZE spell can drop. Disabled in modes without rival guessers
+   * (solo, or 2-player classic hide-and-seek where only one player guesses).
+   */
+  allowFreeze?: boolean;
 }
 
 /** Normalise a client-supplied tier list to known keys, preserving order. */
@@ -350,11 +502,16 @@ export function spinClassicCase(
     : CASE_TIER_KEYS;
   const enabledSet = new Set(enabled);
 
+  const allowFreeze = options.allowFreeze !== false;
+  const availableItems = allowFreeze
+    ? CLASSIC_CASE_ITEMS
+    : CLASSIC_CASE_ITEMS.filter((item) => item.key !== "spell-freeze");
+
   // Only tiers that are both enabled and actually have items can be rolled.
   const tiers = CASE_TIER_KEYS
     .filter((key) => enabledSet.has(key))
     .map((key) => RARITY_TIERS[key])
-    .filter((tier) => CLASSIC_CASE_ITEMS.some((item) => item.tier.key === tier.key));
+    .filter((tier) => availableItems.some((item) => item.tier.key === tier.key));
 
   // Pity timer: a long blue streak forces a better tier. The boost only applies
   // when a better tier is actually enabled, otherwise the case would be
@@ -377,8 +534,8 @@ export function spinClassicCase(
     random -= tier.weights[mode];
   }
 
-  const pool = CLASSIC_CASE_ITEMS.filter((item) => item.tier.key === wonTier.key);
-  let wonItem = pool[Math.floor(Math.random() * pool.length)] ?? CLASSIC_CASE_ITEMS[0];
+  const pool = availableItems.filter((item) => item.tier.key === wonTier.key);
+  let wonItem = pool[Math.floor(Math.random() * pool.length)] ?? availableItems[0];
 
   // Duplicate protection: never hand out the same item twice in a row when the
   // tier has an alternative. A repeat feels like a wasted case even when the

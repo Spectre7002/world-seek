@@ -1,5 +1,6 @@
 "use client";
 
+import { useMemo } from "react";
 import type { PublicState, RoundHistoryEntry } from "@/shared/types";
 import { formatDistance } from "@/shared/scoring";
 import { emojiUrl } from "@/shared/emojis";
@@ -13,13 +14,30 @@ interface Props {
   highlightKey?: number;
 }
 
-function mapLabel(mapId: string): string {
-  if (mapId === "global") return "Whole world";
+const CONTINENT_KEYS: Record<string, string> = {
+  africa: "Africa",
+  asia: "Asia",
+  europe: "Europe",
+  northamerica: "North America",
+  oceania: "Oceania",
+  southamerica: "South America",
+};
+
+function mapLabel(
+  mapId: string,
+  t: (key: string) => string,
+  regionNames: Intl.DisplayNames,
+): string {
+  if (mapId === "global") return t("Whole world");
   if (mapId.startsWith("continent:")) {
     const code = mapId.slice("continent:".length);
-    return code.charAt(0).toUpperCase() + code.slice(1);
+    const key = CONTINENT_KEYS[code];
+    return key ? t(key) : code.charAt(0).toUpperCase() + code.slice(1);
   }
-  if (mapId.startsWith("country:")) return mapId.slice("country:".length);
+  if (mapId.startsWith("country:")) {
+    const code = mapId.slice("country:".length).toUpperCase();
+    return regionNames.of(code) ?? code;
+  }
   return mapId;
 }
 
@@ -43,8 +61,8 @@ export default function RoundHistory(props: Props) {
   return (
     <div className="stack" style={{ gap: 8 }}>
       <div className="row" style={{ justifyContent: "space-between" }}>
-        <strong className="muted">{t("Round history")}</strong>
-        <span className="muted" style={{ fontSize: 12 }}>
+        <span className="eyebrow">{t("Round history")}</span>
+        <span className="mono muted">
           {history.length} {t("rounds")}
         </span>
       </div>
@@ -69,7 +87,11 @@ function RoundRow(props: {
   youId: string;
   current: boolean;
 }) {
-  const { t } = useLanguage();
+  const { language, t } = useLanguage();
+  const regionNames = useMemo(
+    () => new Intl.DisplayNames([language], { type: "region" }),
+    [language],
+  );
   const entry = props.entry;
 
   // The viewer's own line is the one worth summarising; fall back to the round
@@ -95,7 +117,7 @@ function RoundRow(props: {
         )}
         <span
           style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
-          title={mapLabel(entry.mapId)}
+          title={mapLabel(entry.mapId, t, regionNames)}
         >
           {entry.targetName === "Mystery location" ? t("Mystery location") : entry.targetName}
         </span>
@@ -103,8 +125,8 @@ function RoundRow(props: {
       <div className="row" style={{ gap: 10, flexShrink: 0 }}>
         {shown ? (
           <>
-            <span className="muted">{formatDistance(shown.distanceKm)}</span>
-            <strong style={{ fontVariantNumeric: "tabular-nums" }}>
+            <span className="mono muted">{formatDistance(shown.distanceKm)}</span>
+            <strong className="mono">
               {shown.points.toLocaleString()}
             </strong>
           </>

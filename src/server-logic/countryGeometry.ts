@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 /**
@@ -35,7 +35,12 @@ export interface CountryFeature {
   geometry?: Geometry;
 }
 
-const COUNTRIES_PATH = join(process.cwd(), "maps", "geojson", "countries.geojson");
+const cwdCountriesPath = join(process.cwd(), "maps", "geojson", "countries.geojson");
+const repoCountriesPath =
+  typeof __dirname !== "undefined"
+    ? join(__dirname, "..", "..", "maps", "geojson", "countries.geojson")
+    : cwdCountriesPath;
+const COUNTRIES_PATH = existsSync(cwdCountriesPath) ? cwdCountriesPath : repoCountriesPath;
 
 let features: CountryFeature[] = [];
 const byIso2 = new Map<string, CountryFeature>();
@@ -48,6 +53,11 @@ const NAME_FALLBACK: Record<string, string> = {
   FR: "France",
   NO: "Norway",
   XK: "Kosovo",
+  TW: "Taiwan",
+};
+
+const ISO2_ALIAS: Record<string, string> = {
+  "CN-TW": "TW",
 };
 
 try {
@@ -63,8 +73,11 @@ try {
     const properties = feature.properties;
     const code =
       properties?.["ISO3166-1-Alpha-2"] ?? properties?.ISO_A2 ?? properties?.ISO_A2_EH;
-    if (typeof code === "string" && code.length > 0) {
-      byIso2.set(code.toUpperCase(), feature);
+    if (typeof code === "string" && code.length > 0 && code !== "-99") {
+      const upper = code.toUpperCase();
+      byIso2.set(upper, feature);
+      const alias = ISO2_ALIAS[upper];
+      if (alias) byIso2.set(alias, feature);
     }
   }
   console.log(`[maps] Loaded ${features.length} country boundaries.`);

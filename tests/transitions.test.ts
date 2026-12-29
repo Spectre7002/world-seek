@@ -23,6 +23,13 @@ writeFileSync(
   join(root, "maps", "countries", "ZZ-locations.json"),
   JSON.stringify([{ lat: -21.23, lng: 55.3, heading: 0, pitch: 0, panoId: "pano-zz" }]),
 );
+writeFileSync(
+  join(root, "maps", "countries", "FJ-locations.json"),
+  JSON.stringify([
+    { lat: -16.8, lng: -179.95, heading: 0, pitch: 0, panoId: "fj-east" },
+    { lat: -17.8, lng: 177.4, heading: 0, pitch: 0, panoId: "fj-west" },
+  ]),
+);
 writeFileSync(join(root, "maps", "countries", "YY-locations.json"), "[]");
 process.cwd = () => root;
 
@@ -508,5 +515,453 @@ test("data and config", async (t) => {
     assert.ok(getRoom(first.room.code));
     assert.equal(getRoom(first.room.code)!.players[0].name, "First");
     for (const code of codes) deleteRoom(code);
+  });
+
+  await t.test("buildRoulette excludes FREEZE when allowFreeze is false", async () => {
+    const { buildRoulette } = await import("../src/shared/caseRoulette");
+    const hint = {
+      itemKey: "circle-250",
+      tierKey: "COVERT",
+      tierName: { ru: "Красное", en: "Covert" },
+      tierColor: "#eb4b4b",
+      itemName: { ru: "Круг 250 км", en: "250km Circle" },
+      hintTitle: { ru: "Круг 250 км", en: "250km Circle" },
+      hintValue: { ru: "250 км", en: "250 km" },
+    };
+    const reel = buildRoulette(hint, { allowFreeze: false });
+    assert.equal(
+      reel.items.some((item) => item.name.en === "FREEZE"),
+      false,
+    );
+  });
+
+  await t.test("applyFreeze skips the hider and already-guessed players and targets the score leader in classic", async () => {
+    const {
+      addPlayer,
+      applyFreeze,
+      createRoom,
+    } = await import("../src/server-logic/transitions");
+    const { room, player: hider } = createRoom("Hider");
+    const b = addPlayer(room, "Caster", "fox");
+    const c = addPlayer(room, "AlreadyGuessed", "cat");
+    const d = addPlayer(room, "Leader", "lion");
+    const e = addPlayer(room, "Trailer", "panda");
+    assert.ok(b.ok && c.ok && d.ok && e.ok);
+    if (!b.ok || !c.ok || !d.ok || !e.ok) return;
+
+    room.phase = "finding";
+    room.mode = "multiplayer";
+    room.order = [hider.id, b.player.id, c.player.id, d.player.id, e.player.id];
+    room.currentRound = 0;
+    hider.totalScore = 9999;
+    c.player.totalScore = 8000;
+    c.player.guesses[hider.id] = { lat: 0, lng: 0, distanceKm: 10, points: 4500 };
+    d.player.totalScore = 4000;
+    e.player.totalScore = 1000;
+
+    const frozen = applyFreeze(room, b.player.id);
+    assert.equal(frozen?.id, d.player.id);
+  });
+
+  await t.test("3-player HP streams live views to watchers and sorts results descending by points", async () => {
+    const {
+      addPlayer,
+      createRoom,
+      recordLiveView,
+      recordSoloGuess,
+      scoreSoloRound,
+      startGame,
+    } = await import("../src/server-logic/transitions");
+    const { projectFor } = await import("../src/server-logic/projection");
+
+    const { room, player: a } = createRoom("Alice", { gameMode: "hp" });
+    const b = addPlayer(room, "Bob", "fox");
+    const c = addPlayer(room, "Cara", "cat");
+    assert.ok(b.ok && c.ok);
+    if (!b.ok || !c.ok) return;
+
+    assert.equal(startGame(room), true);
+    assert.equal(room.mode, "hp");
+
+    // Alice locks in a far guess and becomes a watcher; Bob and Cara still hunt.
+    const target = room.targets[0];
+    assert.equal(recordSoloGuess(room, a.id, { lat: -target.lat, lng: 0 }), true);
+    assert.equal(
+      recordLiveView(room, b.player.id, {
+        panoId: target.panoId,
+        heading: 120,
+        pitch: 5,
+        zoom: 1,
+      }),
+      true,
+    );
+
+    // Alice (watcher) receives Bob's live camera; Bob (still hunting) sees none.
+    const aliceView = projectFor(room, a.id);
+    const bobView = projectFor(room, b.player.id);
+    assert.equal(aliceView.liveViews.length, 1);
+    assert.equal(aliceView.liveViews[0].playerId, b.player.id);
+    assert.equal(aliceView.liveViews[0].heading, 120);
+    assert.equal(bobView.liveViews.length, 0);
+
+    // Bob guesses medium, Cara guesses exact -> results must be sorted Cara, Bob, Alice.
+    assert.equal(recordSoloGuess(room, b.player.id, { lat: target.lat + 2, lng: target.lng }), true);
+    assert.equal(recordSoloGuess(room, c.player.id, { lat: target.lat, lng: target.lng }), true);
+    assert.equal(scoreSoloRound(room, c.player.id), true);
+
+    const resState = projectFor(room, a.id);
+    assert.ok(resState.result);
+    assert.deepEqual(
+      resState.result.guesses.map((g) => g.playerId),
+      [c.player.id, b.player.id, a.id],
+    );
+  });
+
+  await t.test("classic hider projection includes yourSpot.panoId for demo fallback", async () => {
+    const {
+      addPlayer,
+      createRoom,
+      recordHide,
+      startFinding,
+      startGame,
+    } = await import("../src/server-logic/transitions");
+    const { projectFor } = await import("../src/server-logic/projection");
+
+    const { room, player: a } = createRoom("Host");
+    const b = addPlayer(room, "B", "fox");
+    const c = addPlayer(room, "C", "cat");
+    assert.ok(b.ok && c.ok);
+    if (!b.ok || !c.ok) return;
+
+    assert.equal(startGame(room), true);
+    recordHide(room, a.id, { lat: 48.85, lng: 2.35, panoId: "pano-a" });
+    recordHide(room, b.player.id, { lat: 40.71, lng: -74.0, panoId: "pano-b" });
+    recordHide(room, c.player.id, { lat: 35.68, lng: 139.69, panoId: "pano-c" });
+    assert.equal(startFinding(room), true);
+
+    const targetId = room.order[0];
+    const targetProjection = projectFor(room, targetId);
+    assert.equal(targetProjection.youAreTarget, true);
+    assert.ok(targetProjection.yourSpot?.panoId);
+  });
+
+  await t.test("spells reset on rematch/returnToLobby, freeze clears on score, and spectators cannot vote-kick", async () => {
+    const {
+      addPlayer,
+      applyFreeze,
+      createRoom,
+      finishGame,
+      rematch,
+      removePlayer,
+      roundTurnKey,
+      scoreSoloRound,
+      recordSoloGuess,
+      startGame,
+      voteKick,
+    } = await import("../src/server-logic/transitions");
+    const { room, player: a } = createRoom("Host", { gameMode: "hp" });
+    const b = addPlayer(room, "B", "fox");
+    assert.ok(b.ok);
+    if (!b.ok) return;
+
+    assert.equal(startGame(room), true);
+    a.spells.arrow = 2;
+    a.spells.freeze = 1;
+    assert.ok(applyFreeze(room, a.id));
+    assert.ok(b.player.frozenUntil);
+
+    // Spectator joining mid-game cannot vote-kick.
+    const spec = addPlayer(room, "Spec", "cat");
+    assert.ok(spec.ok && spec.player.spectator);
+    if (!spec.ok) return;
+    assert.equal(voteKick(room, spec.player.id, b.player.id), null);
+
+    // Scoring clears active freeze.
+    b.player.frozenUntil = null;
+    recordSoloGuess(room, a.id, { lat: 0, lng: 0 });
+    recordSoloGuess(room, b.player.id, { lat: 10, lng: 10 });
+    b.player.frozenUntil = Date.now() + 20_000;
+    assert.equal(scoreSoloRound(room, a.id), true);
+    assert.equal(b.player.frozenUntil, null);
+
+    // Rematch resets spells so they never leak across games.
+    finishGame(room);
+    assert.equal(rematch(room), true);
+    assert.equal(a.spells.arrow, 0);
+    assert.equal(a.spells.freeze, 0);
+
+    // Target departure in classic bumps roundTurnKey so new turn resets state.
+    room.mode = "multiplayer";
+    room.phase = "finding";
+    room.order = [a.id, b.player.id, spec.player.id];
+    room.currentRound = 0;
+    const beforeKey = roundTurnKey(room);
+    removePlayer(room, a.id);
+    assert.notEqual(roundTurnKey(room), beforeKey);
+  });
+
+  await t.test("HP non-guessers take missed-round damage on timeout, ties are symmetric, and offline lobby seats become spectators", async () => {
+    const {
+      addPlayer,
+      createRoom,
+      HP_MAX_ROUNDS,
+      recordSoloGuess,
+      scoreSoloRound,
+      startGame,
+      tickPhase,
+      voteKick,
+    } = await import("../src/server-logic/transitions");
+    const { projectFor } = await import("../src/server-logic/projection");
+
+    // 1. Offline lobby seat can be vote-kicked or demoted to spectator on start.
+    const lobbyRoom = createRoom("Host");
+    const offline = addPlayer(lobbyRoom.room, "Offline", "fox");
+    assert.ok(offline.ok);
+    if (!offline.ok) return;
+    offline.player.connected = false;
+    assert.ok(voteKick(lobbyRoom.room, lobbyRoom.player.id, offline.player.id)?.kicked);
+
+    const soloWithGhost = createRoom("SoloHost");
+    const ghost = addPlayer(soloWithGhost.room, "Ghost", "cat");
+    assert.ok(ghost.ok);
+    if (!ghost.ok) return;
+    ghost.player.connected = false;
+    assert.equal(startGame(soloWithGhost.room), true);
+    assert.equal(soloWithGhost.room.mode, "solo");
+    assert.equal(ghost.player.spectator, true);
+
+    // 2. AFK player in HP mode takes full damage when timer expires.
+    const hpCreated = createRoom("Alice", { gameMode: "hp" });
+    const bob = addPlayer(hpCreated.room, "Bob", "fox");
+    assert.ok(bob.ok);
+    if (!bob.ok) return;
+    assert.equal(startGame(hpCreated.room), true);
+    assert.equal(projectFor(hpCreated.room, hpCreated.player.id).totalRounds, HP_MAX_ROUNDS);
+
+    const target = hpCreated.room.targets[0];
+    recordSoloGuess(hpCreated.room, hpCreated.player.id, { lat: target.lat, lng: target.lng });
+    hpCreated.room.deadlineAt = Date.now() - 1;
+    assert.equal(tickPhase(hpCreated.room, Date.now()), true);
+    assert.equal(hpCreated.player.hp, 10000);
+    assert.ok(bob.player.hp < 10000, "AFK opponent must lose HP on timeout");
+
+    // 3. Exact tie in HP mode boosts both players equally and deals 0 damage.
+    const tieRoom = createRoom("P1", { gameMode: "hp" });
+    const p2 = addPlayer(tieRoom.room, "P2", "fox");
+    assert.ok(p2.ok);
+    if (!p2.ok) return;
+    assert.equal(startGame(tieRoom.room), true);
+    const t0 = tieRoom.room.targets[0];
+    recordSoloGuess(tieRoom.room, tieRoom.player.id, { lat: t0.lat, lng: t0.lng });
+    recordSoloGuess(tieRoom.room, p2.player.id, { lat: t0.lat, lng: t0.lng });
+    assert.equal(scoreSoloRound(tieRoom.room, tieRoom.player.id), true);
+    assert.equal(tieRoom.player.hp, 10000);
+    assert.equal(p2.player.hp, 10000);
+    assert.equal(tieRoom.player.guessMultiplier, 1.5);
+    assert.equal(p2.player.guessMultiplier, 1.5);
+  });
+
+  await t.test("Taiwan boundary resolves real polygon and antimeridian spatial index wraps across 180°", async () => {
+    const { getNearestLocation } = await import("../src/server-logic/locations");
+
+    // Taiwan (ISO CN-TW in countries.geojson) must resolve its island polygon,
+    // accepting Taipei while rejecting mainland China across the strait.
+    assert.equal(isInsideRegion("country:TW", 25.03, 121.56), true);
+    assert.equal(isInsideRegion("country:TW", 24.9, 118.6), false);
+
+    // Fiji crosses the 180° antimeridian: bounds wrap (west > east) and
+    // getNearestLocation at +179.98° finds -179.95° (~7.5 km) instead of +177.4° (~295 km).
+    const fjBounds = getPoolBounds("country:FJ");
+    assert.ok(fjBounds && fjBounds.west > fjBounds.east, "antimeridian bounds should wrap");
+    const nearest = getNearestLocation(-16.8, 179.98, "country:FJ");
+    assert.equal(nearest?.panoId, "fj-east");
+  });
+
+  await t.test("classic player reconnecting after hiding is counted as an active guesser", async () => {
+    const {
+      addPlayer,
+      allGuessed,
+      createRoom,
+      recordGuess,
+      recordHide,
+      startFinding,
+      startGame,
+    } = await import("../src/server-logic/transitions");
+    const { projectFor } = await import("../src/server-logic/projection");
+
+    const { room, player: a } = createRoom("Alice");
+    const b = addPlayer(room, "Bob", "fox");
+    const c = addPlayer(room, "Cara", "cat");
+    assert.ok(b.ok && c.ok);
+    if (!b.ok || !c.ok) return;
+
+    startGame(room);
+    // Cara drops during hiding; Alice and Bob hide and advance to finding.
+    c.player.connected = false;
+    recordHide(room, a.id, { lat: 48.85, lng: 2.35, panoId: "pano-a" });
+    recordHide(room, b.player.id, { lat: 40.71, lng: -74.0, panoId: "pano-b" });
+    assert.equal(startFinding(room), true);
+    assert.equal(room.order.includes(c.player.id), false);
+
+    // Cara reconnects during finding: she must be counted in expectedGuessers
+    // so the other hunter locking in does not cut her off early.
+    c.player.connected = true;
+    const targetId = room.order[0];
+    const otherHider = room.players.find((p) => p.id !== targetId && p.id !== c.player.id)!;
+    assert.equal(recordGuess(room, otherHider.id, { lat: 10, lng: 10 }), true);
+    assert.equal(allGuessed(room), false, "reconnected Cara still needs to guess");
+
+    const projected = projectFor(room, c.player.id);
+    assert.equal(projected.expectedGuessers, 2);
+    assert.equal(projected.guessedCount, 1);
+
+    assert.equal(recordGuess(room, c.player.id, { lat: 12, lng: 12 }), true);
+    assert.equal(allGuessed(room), true);
+  });
+
+  await t.test("HP freeze is <15s, frozen livePin still auto-scores on timeout, and disconnected locked guessers still deal damage", async () => {
+    const {
+      addPlayer,
+      applyFreeze,
+      createRoom,
+      recordLivePin,
+      recordSoloGuess,
+      startGame,
+      tickPhase,
+    } = await import("../src/server-logic/transitions");
+    const { HP_FREEZE_DURATION_MS } = await import("../src/shared/spells");
+
+    const { room, player: a } = createRoom("Alice", { gameMode: "hp" });
+    const b = addPlayer(room, "Bob", "fox");
+    assert.ok(b.ok);
+    if (!b.ok) return;
+    startGame(room);
+
+    // Bob places a pin, then Alice freezes Bob.
+    const target = room.targets[0];
+    assert.equal(recordLivePin(room, b.player.id, { lat: 0, lng: 0 }), true);
+    const now = Date.now();
+    const frozen = applyFreeze(room, a.id);
+    assert.equal(frozen?.id, b.player.id);
+    assert.ok(
+      b.player.frozenUntil! - now <= HP_FREEZE_DURATION_MS + 250,
+      "HP freeze must use the shorter HP duration",
+    );
+
+    // Alice locks an exact 5k guess and then loses connection before the clock expires.
+    assert.equal(recordSoloGuess(room, a.id, { lat: target.lat, lng: target.lng }), true);
+    a.connected = false;
+    room.deadlineAt = Date.now() - 1;
+
+    // Timer expiry auto-confirms Bob's pre-placed livePin despite freeze AND
+    // scores disconnected Alice's 5k guess so Bob takes proper damage.
+    assert.equal(tickPhase(room, Date.now()), true);
+    assert.equal(room.phase, "results");
+    assert.ok(a.totalScore >= 4990, "disconnected locked guesser must still be scored");
+    assert.ok(b.player.guesses["solo-0"], "frozen player's livePin must auto-score on timeout");
+    assert.ok(b.player.hp < 10000, "top score from disconnected guesser must deal HP damage");
+  });
+
+  await t.test("vote-kick ignores disconnected voters and kickedPlayerKeys blocks rejoining", async () => {
+    const {
+      addPlayer,
+      createRoom,
+      kickTally,
+      voteKick,
+    } = await import("../src/server-logic/transitions");
+
+    const { room, player: host } = createRoom("Host", undefined, undefined, "k-host");
+    const b = addPlayer(room, "B", "fox", "k-b");
+    const c = addPlayer(room, "C", "cat", "k-c");
+    const d = addPlayer(room, "D", "lion", "k-d");
+    assert.ok(b.ok && c.ok && d.ok);
+    if (!b.ok || !c.ok || !d.ok) return;
+
+    // Non-host B votes against D (1 of 2 needed), then B disconnects -> tally drops to 0.
+    const firstVote = voteKick(room, b.player.id, d.player.id);
+    assert.equal(firstVote?.kicked, false);
+    b.player.connected = false;
+    assert.equal(kickTally(room, d.player.id), 0);
+
+    // Host kicks D (host vote = 2) and room records D's playerKey in kickedPlayerKeys.
+    const hostVote = voteKick(room, host.id, d.player.id);
+    assert.equal(hostVote?.kicked, true);
+    room.kickedPlayerKeys = ["k-d"];
+    const rejoin = addPlayer(room, "D-back", "panda", "k-d");
+    assert.deepEqual(rejoin, { ok: false, error: "kicked" });
+  });
+
+  await t.test("history ignores cheat games, gives tied winners rank 1, and buildRoulette respects enabledTiers", async () => {
+    const { buildRoulette } = await import("../src/shared/caseRoulette");
+    const {
+      addPlayer,
+      createRoom,
+      finishGame,
+      recordGuess,
+      recordHide,
+      scoreRound,
+      nextRound,
+      startFinding,
+      startGame,
+    } = await import("../src/server-logic/transitions");
+    const { getPlayerStats, resetHistoryForTests } = await import("../src/server-logic/history");
+
+    resetHistoryForTests();
+
+    // 1. Cheat-enabled game must not pollute leaderboard / stats.
+    const cheatCreated = createRoom("Cheater", { cheatsEnabled: true, multiplayerCycles: 1 }, undefined, "cheat-a");
+    const cheatB = addPlayer(cheatCreated.room, "CheatB", "fox", "cheat-b");
+    assert.ok(cheatB.ok);
+    if (!cheatB.ok) return;
+    startGame(cheatCreated.room);
+    recordHide(cheatCreated.room, cheatCreated.player.id, { lat: 10, lng: 10, panoId: "ca" });
+    recordHide(cheatCreated.room, cheatB.player.id, { lat: 10, lng: 10, panoId: "cb" });
+    startFinding(cheatCreated.room);
+    for (let r = 0; r < 2; r++) {
+      const tid = cheatCreated.room.order[cheatCreated.room.currentRound];
+      for (const p of cheatCreated.room.players) {
+        if (p.id !== tid) recordGuess(cheatCreated.room, p.id, { lat: 10, lng: 10 });
+      }
+      scoreRound(cheatCreated.room);
+      nextRound(cheatCreated.room);
+    }
+    assert.equal(cheatCreated.room.phase, "finished");
+    assert.equal(getPlayerStats("cheat-a").games, 0);
+
+    // 2. Legitimate tied game awards a win to BOTH tied top scorers.
+    const tieCreated = createRoom("TieA", { multiplayerCycles: 1 }, undefined, "tie-a");
+    const tieB = addPlayer(tieCreated.room, "TieB", "fox", "tie-b");
+    assert.ok(tieB.ok);
+    if (!tieB.ok) return;
+    startGame(tieCreated.room);
+    recordHide(tieCreated.room, tieCreated.player.id, { lat: 20, lng: 20, panoId: "ta" });
+    recordHide(tieCreated.room, tieB.player.id, { lat: 20, lng: 20, panoId: "tb" });
+    startFinding(tieCreated.room);
+    for (let r = 0; r < 2; r++) {
+      const tid = tieCreated.room.order[tieCreated.room.currentRound];
+      for (const p of tieCreated.room.players) {
+        if (p.id !== tid) recordGuess(tieCreated.room, p.id, { lat: 20, lng: 20 });
+      }
+      scoreRound(tieCreated.room);
+      nextRound(tieCreated.room);
+    }
+    finishGame(tieCreated.room);
+    assert.equal(getPlayerStats("tie-a").wins, 1);
+    assert.equal(getPlayerStats("tie-b").wins, 1);
+
+    // 3. Roulette decoy items respect enabledTiers filter.
+    const reel = buildRoulette(
+      {
+        itemKey: "spell-reroll",
+        tierKey: "SPECIAL",
+        tierName: { ru: "Золото", en: "Special" },
+        tierColor: "#ffd700",
+        itemName: { ru: "РЕРОЛЛ", en: "REROLL" },
+        hintTitle: { ru: "Заклинание", en: "Spell" },
+        hintValue: { ru: "Реролл", en: "Reroll" },
+      },
+      { enabledTiers: ["SPECIAL"] },
+    );
+    assert.ok(reel.items.every((item) => item.color === "#ffd700"));
   });
 });

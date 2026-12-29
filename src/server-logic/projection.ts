@@ -14,40 +14,21 @@ import {
   currentTargetId,
   expectedGuessers,
   findPlayer,
+  HP_MAX_ROUNDS,
   isServerPicked,
   kickTally,
+  kickVotesNeeded,
   roundTurnKey,
   soloGuess,
   soloTarget,
 } from "./transitions";
 import { DEFAULT_EMOJI } from "../shared/emojis";
-import { emptySpellCounts, totalSpells } from "../shared/spells";
+import { emptySpellCounts } from "../shared/spells";
 import { CASE_PITY_MAX } from "../shared/types";
 import { isAvailableMap, mapCatalog } from "./locations";
 import { getRegionBounds } from "./boundaries";
 
 const SOLO_TARGET = { id: "solo", name: "Mystery location", emoji: DEFAULT_EMOJI };
-
-/**
- * The coordinates a viewer's spells may be cast against, or undefined when they
- * have no spells to spend. Gating on ownership means the answer is never sent to
- * a player who cannot use it, so this is not a free hint.
- */
-function spellTargetFor(
-  room: Room,
-  viewer: Room["players"][number] | undefined,
-  targetId: string | null,
-): { lat: number; lng: number } | undefined {
-  if (!viewer || room.phase !== "finding") return undefined;
-  if (totalSpells(viewer.spells) <= 0) return undefined;
-  if (isServerPicked(room)) {
-    const target = soloTarget(room);
-    return target ? { lat: target.lat, lng: target.lng } : undefined;
-  }
-  if (!targetId) return undefined;
-  const target = findPlayer(room, targetId);
-  return target?.hiding ? { lat: target.hiding.lat, lng: target.hiding.lng } : undefined;
-}
 
 function publicPlayer(p: Room["players"][number]): PublicPlayer {
   return {
@@ -65,6 +46,7 @@ function publicPlayer(p: Room["players"][number]): PublicPlayer {
     frozenUntil: p.frozenUntil != null && p.frozenUntil > Date.now() ? p.frozenUntil : null,
     movementMode: p.movementMode ?? "free",
     nmpzDuration: p.nmpzDuration ?? 0,
+    ...(p.hpEliminated ? { hpEliminated: true } : {}),
   };
 }
 
@@ -83,6 +65,7 @@ export function isWatcher(room: Room, playerId: string): boolean {
   const targetId = currentTargetId(room);
   if (targetId !== null && targetId === playerId) return true;
   if (isServerPicked(room)) {
+    if (room.mode === "hp" && viewer.hp <= 0) return true;
     return Boolean(viewer.guesses["solo-" + room.currentRound]);
   }
   return Boolean(targetId && viewer.guesses[targetId]);
@@ -344,12 +327,20 @@ export function projectFor(room: Room, viewerId: string): PublicState {
           appliedMultiplier: guess.appliedMultiplier,
         });
       }
+      guesses.sort(function (a, b) {
+        if (b.points !== a.points) return b.points - a.points;
+        return a.distanceKm - b.distanceKm;
+      });
+      const missed = hpLocationGame
+        ? buildMissedHpPlayers(room, guesses)
+        : undefined;
       result = {
         targetId: SOLO_TARGET.id,
         targetName: SOLO_TARGET.name,
         targetEmoji: SOLO_TARGET.emoji,
         real: { lat: target.lat, lng: target.lng },
         guesses: guesses,
+        ...(missed && missed.length > 0 ? { missed } : {}),
       };
     }
   }
@@ -360,11 +351,14 @@ export function projectFor(room: Room, viewerId: string): PublicState {
   const liveViews: LiveView[] = liveViewsFor(room, viewerId);
 
   const connected = connectedPlayers(room);
+  const aliveHpConnected = hpLocationGame
+    ? connected.filter((p) => p.hp > 0)
+    : connected;
   const expected = expectedGuessers(room);
   let guessedCount = 0;
   if (hpLocationGame) {
-    for (let i = 0; i < connected.length; i++) {
-      if (connected[i].guesses["solo-" + room.currentRound]) {
+    for (let i = 0; i < aliveHpConnected.length; i++) {
+      if (aliveHpConnected[i].guesses["solo-" + room.currentRound]) {
         guessedCount++;
       }
     }
@@ -413,7 +407,7 @@ export function projectFor(room: Room, viewerId: string): PublicState {
     youAreGameMaster: Boolean(viewer && viewer.isGameMaster),
     youAreSpectator: youAreSpectator,
     yourSpot: (youAreTarget && viewer && viewer.hiding)
-      ? { lat: viewer.hiding.lat, lng: viewer.hiding.lng }
+      ? { lat: viewer.hiding.lat, lng: viewer.hiding.lng, panoId: viewer.hiding.panoId }
       : undefined,
     yourSpells: viewer ? viewer.spells : emptySpellCounts(),
     casePity: viewer ? viewer.casePity : 0,
@@ -432,15 +426,23 @@ export function projectFor(room: Room, viewerId: string): PublicState {
       viewer && viewer.nmpzDuration !== undefined
         ? viewer.nmpzDuration
         : room.settings.nmpzDuration,
-    // Only reveal the answer to someone who can actually cast a spell with it.
-    spellTarget: spellTargetFor(room, viewer, targetId),
+    yourCaseHint:
+      (room.phase === "finding" || room.phase === "results") &&
+      room.openedCases &&
+      viewer
+        ? (room.openedCases[viewer.id] ?? null)
+        : null,
 
     youHaveHidden: Boolean(viewer && viewer.hasHidden),
     hiddenCount: hiddenCount,
     expectedHiders: connected.length,
 
     currentRound: serverPickedLocation ? room.currentRound : currentCycle - 1,
-    totalRounds: serverPickedLocation ? room.settings.soloRounds : totalCycles,
+    totalRounds: hpLocationGame
+      ? HP_MAX_ROUNDS
+      : serverPickedLocation
+        ? room.settings.soloRounds
+        : totalCycles,
     subRound: room.currentRound,
     totalSubRounds: room.order.length,
     roundKey: roundKey,
@@ -452,7 +454,7 @@ export function projectFor(room: Room, viewerId: string): PublicState {
         ? Boolean(myGuess)
         : Boolean(targetId && viewer && viewer.guesses[targetId]),
     guessedCount: guessedCount,
-    expectedGuessers: hpLocationGame ? connected.length : solo ? 1 : expected.length,
+    expectedGuessers: hpLocationGame ? aliveHpConnected.length : solo ? 1 : expected.length,
     livePins: livePins,
     liveViews: liveViews,
     // Only watchers (the target, an already-guessed player, or a spectator) see
@@ -488,12 +490,54 @@ export function projectFor(room: Room, viewerId: string): PublicState {
     // Vote-kick tallies. Only the weighted counts are projected — who voted for
     // whom is nobody's business, and the client only needs "2/3 votes".
     kickVotes: kickVoteCounts(room),
-    // The threshold for any real target: every connected seat except that one.
-    // Computed from the count directly rather than by calling
-    // `kickVotesNeeded(room, someId)`, because a placeholder id would be
-    // counted as a real seat and overstate the requirement.
     kickVotesNeeded: connectedCount <= 1 ? 0 : Math.floor((connectedCount - 1) / 2) + 1,
+    kickThresholds: kickThresholdsFor(room),
+    yourKickVotes: viewerKickVotes(room, viewerId),
   };
+}
+
+function buildMissedHpPlayers(
+  room: Room,
+  guesses: PublicGuess[],
+): Array<{ playerId: string; name: string; emoji: string; damage: number }> {
+  if (guesses.length === 0) return [];
+  const top = guesses[0];
+  const mult = top.appliedMultiplier ?? 1;
+  const missedDamage = Math.max(0, Math.floor(top.points * mult));
+  if (missedDamage <= 0) return [];
+  const guessedSet = new Set(guesses.map((g) => g.playerId));
+  const out: Array<{ playerId: string; name: string; emoji: string; damage: number }> = [];
+  for (let i = 0; i < room.players.length; i++) {
+    const p = room.players[i];
+    if (p.spectator || guessedSet.has(p.id)) continue;
+    out.push({
+      playerId: p.id,
+      name: p.name,
+      emoji: p.emoji,
+      damage: missedDamage,
+    });
+  }
+  return out;
+}
+
+function kickThresholdsFor(room: Room): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (let i = 0; i < room.players.length; i++) {
+    const p = room.players[i];
+    out[p.id] = kickVotesNeeded(room, p.id);
+  }
+  return out;
+}
+
+function viewerKickVotes(room: Room, viewerId: string): string[] {
+  if (!room.kickVotes) return [];
+  const voted: string[] = [];
+  for (const targetId of Object.keys(room.kickVotes)) {
+    if (room.kickVotes[targetId]?.includes(viewerId)) {
+      voted.push(targetId);
+    }
+  }
+  return voted;
 }
 
 /** Weighted vote counts per target, as a plain object. */

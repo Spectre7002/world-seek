@@ -16,6 +16,7 @@ import type {
   PeekAck,
   PublicState,
   ReconnectAck,
+  SpellEffect,
 } from "@/shared/types";
 import { emitAck, emitAction, getSocket } from "./socket";
 import { clearSession, loadSession, saveSession } from "./session";
@@ -35,6 +36,8 @@ function joinErrorMessage(err: JoinError): string {
       return "That avatar was just taken. Pick another.";
     case "full":
       return "This game is full.";
+    case "kicked":
+      return "You were removed from this room.";
   }
 }
 
@@ -81,8 +84,11 @@ export function useGame(code: string) {
             return true;
           }
           seated.current = false;
+          inGame.current = false;
+          pending.current = [];
           clearSession(code);
-          if (!inGame.current) setStatus("need-join");
+          setState(null);
+          setStatus("need-join");
           return false;
         });
       }
@@ -158,6 +164,9 @@ export function useGame(code: string) {
       }
 
       return function () {
+        inGame.current = false;
+        seated.current = false;
+        pending.current = [];
         socket.off("state", onState);
         socket.off("live:update", onLiveUpdate);
         socket.off("view:live", onLiveView);
@@ -288,14 +297,36 @@ export function useGame(code: string) {
 
   /**
    * Spend one spell from the server-owned inventory. Resolves with the ack so
-   * REROLL can hand back the replacement case hint.
+   * REROLL can hand back the replacement case hint and map spells receive their
+   * server-computed effect without exposing target coordinates.
    */
-  const consumeSpell = useCallback(function (
+  const consumeSpell = useCallback(async function (
     spell: string,
-  ): Promise<{ ok: boolean; hint?: any }> {
+    at?: LatLng,
+    radiusMeters?: number,
+  ): Promise<{ ok: boolean; hint?: any; effect?: SpellEffect }> {
     const socket = getSocket();
-    if (!socket.connected || !seated.current) return Promise.resolve({ ok: false });
-    return emitAck<{ ok: boolean; hint?: any }>("spell:consume", { spell });
+    if (!socket.connected) return { ok: false };
+    if (!seated.current) {
+      const ok = await reseatRef.current();
+      if (!ok) return { ok: false };
+    }
+    const payload: Record<string, unknown> = { spell };
+    if (at) payload.at = at;
+    if (typeof radiusMeters === "number" && Number.isFinite(radiusMeters)) {
+      payload.radiusMeters = radiusMeters;
+    }
+    const res = await emitAck<{ ok: boolean; reason?: string; hint?: any; effect?: SpellEffect }>(
+      "spell:consume",
+      payload,
+    );
+    if (!res.ok && res.reason === "not_seated") {
+      const ok = await reseatRef.current();
+      if (ok) {
+        return emitAck<{ ok: boolean; hint?: any; effect?: SpellEffect }>("spell:consume", payload);
+      }
+    }
+    return res;
   }, []);
 
   /** Cheat-menu helper: grant one of each spell (server checks the cheat flag). */
@@ -387,8 +418,21 @@ export function useGame(code: string) {
     });
   }, [dispatch]);
 
-  const openCase = useCallback(function (): Promise<{ ok: boolean; hint?: any }> {
-    return emitAction<{ ok: boolean; hint?: any }>("case:open");
+  const openCase = useCallback(async function (): Promise<{ ok: boolean; hint?: any; error?: string }> {
+    const socket = getSocket();
+    if (!socket.connected) return { ok: false, error: "disconnected" };
+    if (!seated.current) {
+      const ok = await reseatRef.current();
+      if (!ok) return { ok: false, error: "not_seated" };
+    }
+    const res = await emitAction<{ ok: boolean; hint?: any; error?: string }>("case:open");
+    if (!res.ok && res.error === "not_seated") {
+      const ok = await reseatRef.current();
+      if (ok) {
+        return emitAction<{ ok: boolean; hint?: any; error?: string }>("case:open");
+      }
+    }
+    return res;
   }, []);
 
   return {

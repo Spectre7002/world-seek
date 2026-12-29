@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { Eye } from "lucide-react";
 import type { HidingSpot, LatLng, PublicState } from "@/shared/types";
 import EmojiStill from "./EmojiStill";
 import MapPicker from "./MapPicker";
@@ -35,14 +36,18 @@ export default function HidingPhase(props: Props) {
   const [resolved, setResolved] = useState<ResolvedPano | null>(null);
   const [coverage, setCoverage] = useState<Coverage>("unknown");
   const [mapValidation, setMapValidation] = useState<"unknown" | "checking" | "ok" | "outside_map" | "outside_selected_country" | "outside_selected_region" | "not_official_road">("unknown");
+  const validationSeqRef = useRef(0);
 
   // A late joiner has no seat, so they cannot pick a spot. Show the same
   // waiting screen a hidden player sees, with spectator copy.
   if (state.youAreSpectator) {
     return (
       <div className="center-screen">
-        <div className="stack" style={{ width: 420, gap: 18 }}>
-          <h1 className="title">👀 {t("Spectating")}</h1>
+        <div className="stack" style={{ width: "min(440px, 100%)", gap: 16 }}>
+          <div className="row" style={{ gap: 10 }}>
+            <Eye size={22} strokeWidth={1.5} aria-hidden="true" style={{ color: "var(--accent)" }} />
+            <h1 className="title">{t("Spectating")}</h1>
+          </div>
           <p className="muted" style={{ margin: 0 }}>
             {t("You joined mid-game, so you're watching this one. You'll get a seat in the next game.")}
           </p>
@@ -55,7 +60,7 @@ export default function HidingPhase(props: Props) {
             <PlayerList
               players={state.players}
               showHidden
-              hiddenLabel={t("hidden")}
+              hiddenLabel="hidden"
               speakingIds={speakingIds}
             />
           </div>
@@ -67,7 +72,7 @@ export default function HidingPhase(props: Props) {
   if (state.youHaveHidden) {
     return (
       <div className="center-screen">
-        <div className="stack" style={{ width: 420, gap: 18 }}>
+        <div className="stack" style={{ width: "min(440px, 100%)", gap: 16 }}>
           <h1 className="title">{t("You're hidden 🫣")}</h1>
           <p className="muted" style={{ margin: 0 }}>
             {t("Waiting for everyone to pick a hiding spot.")}
@@ -81,7 +86,7 @@ export default function HidingPhase(props: Props) {
             <PlayerList
               players={state.players}
               showHidden
-              hiddenLabel={t("hidden")}
+              hiddenLabel="hidden"
               speakingIds={speakingIds}
             />
           </div>
@@ -91,17 +96,17 @@ export default function HidingPhase(props: Props) {
   }
 
   function pick(p: LatLng, zoom: number) {
+    validationSeqRef.current += 1;
     setQuery(p);
     void zoom;
-    // Google caps Street View searches at 50 km; use that maximum so every
-    // click can snap to the nearest available official road.
-    setQueryRadius(50000);
+    setQueryRadius(500);
     setResolved(null);
     setCoverage("checking");
     setMapValidation("checking");
   }
 
   function onPano(res: ResolvedPano | null) {
+    const seq = ++validationSeqRef.current;
     if (!res) {
       setResolved(null);
       setCoverage("none");
@@ -111,12 +116,14 @@ export default function HidingPhase(props: Props) {
     // Use the actual Street View road coordinate so the pin visibly snaps to it.
     setResolved(res);
     setCoverage("ok");
+    setMapValidation("checking");
     const selectedPoint = {
       lat: res.lat,
       lng: res.lng,
       panoId: res.panoId,
     };
     onValidateHide(selectedPoint).then((result) => {
+      if (seq !== validationSeqRef.current) return;
       if (result.ok) {
         setMapValidation("ok");
       } else {
@@ -164,9 +171,11 @@ export default function HidingPhase(props: Props) {
               mode="position"
               position={query}
               radius={queryRadius}
+              selectedMap={state.settings.selectedMap}
               allowUnofficialCoverage={state.settings.allowUnofficialCoverage}
               onPano={onPano}
               onPanoError={(reason) => {
+                validationSeqRef.current += 1;
                 setCoverage(reason === "none" ? "none" : "ok");
                 setMapValidation(reason === "not_official_road" ? "not_official_road" : "outside_map");
               }}
@@ -246,7 +255,7 @@ export default function HidingPhase(props: Props) {
           <div className="overlay-bar hiding-confirm-bar">
             <span className="overlay-bar-msg">
               {coverage === "checking" ? (
-                <span className="muted">{t("Loading panorama…")}</span>
+                <span className="confirm-bar-prompt is-waiting">{t("Loading panorama…")}</span>
               ) : coverage === "none" ? (
                 <span style={{ color: "var(--warn)" }}>{t("No Street View found nearby.")}</span>
               ) : mapValidation === "not_official_road" ? (
@@ -258,10 +267,10 @@ export default function HidingPhase(props: Props) {
               ) : mapValidation === "outside_selected_region" ? (
                 <span style={{ color: "var(--warn)" }}>{t("Нельзя спрятаться за пределами выбранного региона")}</span>
               ) : (
-                <span className="muted">{t("Hide in this panorama?")}</span>
+                <span className="confirm-bar-prompt">{t("Hide in this panorama?")}</span>
               )}
             </span>
-            <button type="button" onClick={confirm} disabled={!canHide}>
+            <button type="button" className="confirm-bar-btn" onClick={confirm} disabled={!canHide}>
               {t("Hide here")}
             </button>
           </div>

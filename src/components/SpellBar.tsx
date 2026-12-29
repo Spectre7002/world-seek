@@ -15,13 +15,21 @@ interface Props {
   counts: SpellCounts;
   active: SpellId | null;
   disabled?: boolean;
-  /** Server spells (freeze / reroll) are cast immediately, not armed. */
+  canFreeze?: boolean;
+  canReroll?: boolean;
   onSelect: (spell: SpellId | null) => void;
-  /** Fired for a server spell; the caller emits `spell:consume` right away. */
   onCast?: (spell: SpellId) => void;
 }
 
-export default function SpellBar({ counts, active, disabled, onSelect, onCast }: Props) {
+export default function SpellBar({
+  counts,
+  active,
+  disabled,
+  canFreeze = true,
+  canReroll = true,
+  onSelect,
+  onCast,
+}: Props) {
   const { t, language } = useLanguage();
   const open = totalSpells(counts) > 0;
 
@@ -29,6 +37,21 @@ export default function SpellBar({ counts, active, disabled, onSelect, onCast }:
     const count = counts[id];
     const isMap = SPELLS[id].kind === "map";
     const isActive = active === id;
+    const isDisabled =
+      count <= 0 ||
+      (isMap && disabled) ||
+      (id === "freeze" && !canFreeze) ||
+      (id === "reroll" && !canReroll);
+
+    let title = `${SPELLS[id].name[language]} — ${SPELLS[id].description[language]}`;
+    if (isMap && disabled) {
+      title = t("Target coordinates unavailable");
+    } else if (id === "freeze" && !canFreeze) {
+      title = t("No rival guessers to freeze");
+    } else if (id === "reroll" && !canReroll) {
+      title = t("Open a case first to reroll");
+    }
+
     return (
       <button
         key={id}
@@ -36,12 +59,8 @@ export default function SpellBar({ counts, active, disabled, onSelect, onCast }:
         className={`spell-pill${isActive ? " is-active" : ""}${
           isMap ? "" : " is-instant"
         }`}
-        disabled={count <= 0 || (isMap && disabled)}
-        title={
-          isMap && disabled
-            ? t("Target coordinates unavailable")
-            : `${SPELLS[id].name[language]} — ${SPELLS[id].description[language]}`
-        }
+        disabled={isDisabled}
+        title={title}
         aria-pressed={isMap ? isActive : undefined}
         onClick={() => {
           if (isMap) {

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { MessageSquare, Send, X } from "lucide-react";
 import type { ChatMessage } from "@/shared/types";
 import { emojiUrl } from "@/shared/emojis";
 import { useLanguage } from "@/lib/language";
@@ -23,15 +24,6 @@ export default function TextChat({ messages, onSend, unreadCount, onSetOpen, has
   useEffect(() => {
     onSetOpen(open);
   }, [open, onSetOpen]);
-
-  // On desktop (see the min-width:561px rules in globals.css) this class turns
-  // the chat panel into a full-height sidebar docked over the right edge of
-  // the game (and hides the now-redundant toggle button). On mobile the class
-  // has no effect, so the panel stays the original floating dropdown.
-  useEffect(() => {
-    document.body.classList.toggle("chat-open", open);
-    return () => document.body.classList.remove("chat-open");
-  }, [open]);
 
   // Auto-scroll to the newest message whenever the list grows.
   useEffect(() => {
@@ -67,12 +59,13 @@ export default function TextChat({ messages, onSend, unreadCount, onSetOpen, has
     <div className={`chat-container${hasVoice ? "" : " chat-container--solo"}`}>
       {/* Toggle button at the top; panel drops down below it */}
       <button
+        type="button"
         className={`chat-toggle secondary${unreadCount > 0 && !open ? " chat-toggle--unread" : ""}`}
         onClick={toggle}
         aria-label={open ? t("Close chat") : `${t("Chat")}${unreadCount > 0 ? ` (${unreadCount} new)` : ""}`}
         aria-expanded={open}
       >
-        💬
+        <MessageSquare size={18} strokeWidth={1.5} aria-hidden="true" />
         {unreadCount > 0 && !open && (
           <span className="chat-badge">{unreadCount > 9 ? "9+" : unreadCount}</span>
         )}
@@ -80,17 +73,16 @@ export default function TextChat({ messages, onSend, unreadCount, onSetOpen, has
 
       {open && (
         <div className="chat-panel">
-          {/* Only shown when docked as a desktop sidebar — the toggle button
-              above is hidden then, so this is the only way to close it. */}
           <div className="chat-panel-header">
             <span className="eyebrow">{t("Chat")}</span>
             <button
+              type="button"
               className="ghost modal-x"
               style={{ position: "static" }}
               onClick={toggle}
               aria-label={t("Close chat")}
             >
-              ✕
+              <X size={16} strokeWidth={1.5} aria-hidden="true" />
             </button>
           </div>
           <div className="chat-messages">
@@ -131,8 +123,14 @@ export default function TextChat({ messages, onSend, unreadCount, onSetOpen, has
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={onKeyDown}
             />
-            <button className="secondary chat-send" onClick={send} disabled={!draft.trim()}>
-              {t("Send")}
+            <button
+              type="button"
+              className="secondary chat-send"
+              onClick={send}
+              disabled={!draft.trim()}
+              aria-label={t("Send")}
+            >
+              <Send size={15} strokeWidth={1.5} aria-hidden="true" />
             </button>
           </div>
         </div>

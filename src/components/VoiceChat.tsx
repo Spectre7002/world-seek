@@ -1,25 +1,37 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { Mic, MicOff, Radio } from "lucide-react";
 import type { PublicPlayer } from "@/shared/types";
 import type { VoiceMode, VoiceChatHook } from "@/lib/useVoiceChat";
 import VoiceSettings from "./VoiceSettings";
 
 interface Props extends VoiceChatHook {
   myId: string;
-  /** Everyone in the room, for the per-player volume list. */
   players: PublicPlayer[];
 }
 
-function modeIcon(mode: VoiceMode, pttActive: boolean, micReady: boolean): string {
-  if (!micReady) return "🎙️";
+function ModeIcon({
+  mode,
+  pttActive,
+  micReady,
+}: {
+  mode: VoiceMode;
+  pttActive: boolean;
+  micReady: boolean;
+}) {
+  if (!micReady) return <Mic size={18} strokeWidth={1.5} aria-hidden="true" />;
   switch (mode) {
     case "always-on":
-      return "🎤";
+      return <Mic size={18} strokeWidth={1.5} aria-hidden="true" />;
     case "push-to-talk":
-      return pttActive ? "🎤" : "🔴";
+      return pttActive ? (
+        <Mic size={18} strokeWidth={1.5} aria-hidden="true" />
+      ) : (
+        <Radio size={18} strokeWidth={1.5} aria-hidden="true" />
+      );
     case "mute":
-      return "🔇";
+      return <MicOff size={18} strokeWidth={1.5} aria-hidden="true" />;
   }
 }
 
@@ -46,20 +58,28 @@ export default function VoiceChat({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const btnRef = useRef<HTMLButtonElement>(null);
   const rafRef = useRef<number>(0);
+  const pttDownAtRef = useRef<number | null>(null);
+  const suppressNextClickRef = useRef(false);
+  const transmittingRef = useRef(false);
+  transmittingRef.current =
+    voiceMode === "always-on" || (voiceMode === "push-to-talk" && pttActive);
 
   const isSpeaking = speakingIds.has(myId);
-  const icon = modeIcon(voiceMode, pttActive, micReady);
 
-  // Animate a green glow on the button in real-time based on actual mic level.
-  // This runs independently of the 100ms speaking-detection timer so it feels
-  // truly live (no perceptible lag).
   useEffect(() => {
     if (!micReady) return;
+    const btnEl = btnRef.current;
 
     function tick() {
       const analyser = localAnalyserRef.current;
       const btn = btnRef.current;
       if (!analyser || !btn) {
+        rafRef.current = requestAnimationFrame(tick);
+        return;
+      }
+      if (!transmittingRef.current) {
+        btn.style.borderColor = "";
+        btn.style.color = "";
         rafRef.current = requestAnimationFrame(tick);
         return;
       }
@@ -70,13 +90,11 @@ export default function VoiceChat({
       const rms = Math.sqrt(sum / buf.length);
       const level = Math.min(1, rms * 30);
       if (level > 0.05) {
-        const spread = Math.round(level * 7);
-        const alpha = (level * 0.7).toFixed(2);
-        btn.style.boxShadow = `0 0 0 ${spread}px rgba(169, 192, 122, ${alpha})`;
         btn.style.borderColor = "var(--good)";
+        btn.style.color = "var(--good)";
       } else {
-        btn.style.boxShadow = "";
         btn.style.borderColor = "";
+        btn.style.color = "";
       }
       rafRef.current = requestAnimationFrame(tick);
     }
@@ -84,9 +102,9 @@ export default function VoiceChat({
     rafRef.current = requestAnimationFrame(tick);
     return () => {
       cancelAnimationFrame(rafRef.current);
-      if (btnRef.current) {
-        btnRef.current.style.boxShadow = "";
-        btnRef.current.style.borderColor = "";
+      if (btnEl) {
+        btnEl.style.borderColor = "";
+        btnEl.style.color = "";
       }
     };
   }, [micReady, localAnalyserRef]);
@@ -94,12 +112,25 @@ export default function VoiceChat({
   function onPttDown(e: React.MouseEvent | React.TouchEvent) {
     if (voiceMode !== "push-to-talk") return;
     e.preventDefault();
+    pttDownAtRef.current = Date.now();
     setPttActive(true);
   }
 
   function onPttUp() {
     if (voiceMode !== "push-to-talk") return;
+    if (pttDownAtRef.current !== null && Date.now() - pttDownAtRef.current >= 180) {
+      suppressNextClickRef.current = true;
+    }
+    pttDownAtRef.current = null;
     setPttActive(false);
+  }
+
+  function handleButtonClick() {
+    if (suppressNextClickRef.current) {
+      suppressNextClickRef.current = false;
+      return;
+    }
+    setSettingsOpen(true);
   }
 
   return (
@@ -107,17 +138,21 @@ export default function VoiceChat({
       <div className="voice-strip">
         <button
           ref={btnRef}
-          className={`voice-btn secondary${pttActive ? " voice-btn--active" : ""}${micError ? " voice-btn--error" : ""}`}
+          type="button"
+          className={`voice-btn secondary${pttActive ? " voice-btn--active" : ""}${
+            micError ? " voice-btn--error" : ""
+          }`}
           title={micError ?? (voiceMode === "push-to-talk" ? "Hold to talk" : "Voice settings")}
           aria-label={`Voice chat — ${isSpeaking ? "speaking" : voiceMode}`}
-          onClick={() => setSettingsOpen(true)}
+          onClick={handleButtonClick}
           onMouseDown={onPttDown}
           onMouseUp={onPttUp}
           onMouseLeave={onPttUp}
           onTouchStart={onPttDown}
           onTouchEnd={onPttUp}
+          onTouchCancel={onPttUp}
         >
-          {icon}
+          <ModeIcon mode={voiceMode} pttActive={pttActive} micReady={micReady} />
         </button>
       </div>
 

@@ -9,18 +9,19 @@ interface Props {
 export default function WaitingBar({ label, current, total }: Props) {
   const pct = total > 0 ? Math.round((current / total) * 100) : 0;
   return (
-    <div className="stack" style={{ gap: 8 }}>
+    <div className="stack" style={{ gap: 8, minWidth: 200 }}>
       <div className="row" style={{ justifyContent: "space-between" }}>
         <span className="muted">{label}</span>
-        <span style={{ fontVariantNumeric: "tabular-nums" }}>
+        <span className="mono" style={{ fontSize: 13 }}>
           {current} / {total}
         </span>
       </div>
       <div
         style={{
-          height: 8,
+          height: 6,
           borderRadius: 999,
-          background: "var(--bg-elev-2)",
+          backgroundColor: "var(--bg-deep)",
+          border: "1px solid var(--border)",
           overflow: "hidden",
         }}
       >

@@ -499,9 +499,9 @@ check("second case in the same turn is refused", openAgain.ok === false);
 
 // `spell:consume` is rate-limited to one cast per 250ms, so the casts below are
 // spaced out; otherwise the later ones are refused as rate_limited.
-const castSpell = async (sock, spell) => {
+const castSpell = async (sock, spell, extra = {}) => {
   await wait(300);
-  return emitAck(sock, "spell:consume", { spell });
+  return emitAck(sock, "spell:consume", { spell, ...extra });
 };
 
 // REROLL swaps the case the player already opened. The charge is checked as a
@@ -518,13 +518,19 @@ check(
   rerollAfter === rerollBefore - 1 || rerollAfter === rerollBefore,
 );
 
-// A map spell only spends its charge; the effect is drawn client-side.
+// Map spells are evaluated server-side so exact target coordinates never leak.
 const scryBefore = sCase.yourSpells.scry;
-const scry = await castSpell(caseSocks[0], "scry");
-check("map spell consumes a charge", scry.ok === true);
+const scry = await castSpell(caseSocks[0], "scry", {
+  at: { lat: 40.75, lng: -73.98 },
+  radiusMeters: 250000,
+});
+check(
+  "map spell consumes a charge and returns effect",
+  scry.ok === true && scry.effect?.kind === "scry",
+);
 sCase = await nextState(caseSocks[0], (s) => s.yourSpells.scry === scryBefore - 1, 3000);
 check("map spell charge is spent", sCase.yourSpells.scry === scryBefore - 1);
-check("spell target is sent to a spell owner", typeof sCase.spellTarget?.lat === "number");
+check("exact spell target is not leaked to client", sCase.spellTarget === undefined);
 
 // FREEZE blocks the strongest rival from locking a guess.
 const freeze = await castSpell(caseSocks[0], "freeze");

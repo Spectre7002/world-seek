@@ -1,7 +1,24 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, useMemo } from "react";
-import type { LatLng, LiveView, PublicPlayer, PublicState } from "@/shared/types";
+import {
+  Dices,
+  Eye,
+  Lock,
+  Package,
+  SlidersHorizontal,
+  Snowflake,
+  Sparkles,
+  Target,
+  X,
+} from "lucide-react";
+import type {
+  LatLng,
+  LiveView,
+  PublicPlayer,
+  PublicState,
+  SpellEffect,
+} from "@/shared/types";
 import { emojiUrl } from "@/shared/emojis";
 import MapPicker, { type MapMarker } from "./MapPicker";
 import StreetView, { type StreetViewCam } from "./StreetView";
@@ -24,9 +41,14 @@ interface Props {
   onShareCaseHint?: (hint: any) => void;
   /**
    * Spend one spell from the server-owned inventory. Resolves with the new
-   * case hint when the spell was a REROLL, so the opener can show it.
+   * case hint when the spell was a REROLL, or the server-evaluated SpellEffect
+   * for map spells.
    */
-  onSpellConsumed: (spell: SpellId) => Promise<{ ok: boolean; hint?: any }>;
+  onSpellConsumed: (
+    spell: SpellId,
+    at?: LatLng,
+    radiusMeters?: number,
+  ) => Promise<{ ok: boolean; hint?: any; effect?: SpellEffect }>;
   /** Cheat-menu helper: grant one of each spell. */
   onSpellsGranted: () => void;
 }
@@ -65,7 +87,13 @@ function PlayerBar({ player, state, side }: { player: PublicPlayer; state: Publi
             </div>
           )}
           <div className="hp-battle-track">
-            <div className="hp-battle-fill" style={{ width: `${percent}%` }} />
+            <div
+              className="hp-battle-fill"
+              style={{
+                width: `${percent}%`,
+                backgroundColor: percent > 25 ? undefined : "var(--danger)",
+              }}
+            />
             <span className="hp-battle-val">{player.hp.toLocaleString()}</span>
           </div>
           {side === "left" && (
@@ -180,7 +208,7 @@ function HpRoster({
                   className="hp-roster-fill"
                   style={{
                     width: `${percent}%`,
-                    background: percent > 25 ? undefined : "#ef4444",
+                    backgroundColor: percent > 25 ? undefined : "var(--danger)",
                   }}
                 />
                 <span className="hp-roster-val">{p.hp.toLocaleString()}</span>
@@ -220,7 +248,7 @@ function HpHealthHud({
   return <HpRoster state={state} variant={variant} />;
 }
 
-// Продвинутый режим наблюдения за другими (Демка)
+// Live demo / watch view for hider, already-guessed players, and spectators.
 function WatchView({
   roundLabel,
   title,
@@ -231,7 +259,8 @@ function WatchView({
   total,
   players,
   excludePlayerId,
-  state
+  state,
+  hasDuelHud,
 }: {
   roundLabel: string;
   title: string;
@@ -243,66 +272,209 @@ function WatchView({
   players: PublicPlayer[];
   excludePlayerId?: string;
   state: PublicState;
+  hasDuelHud: boolean;
 }) {
-  const { t } = useLanguage();
+  const { language, t } = useLanguage();
   const [activeId, setActiveId] = useState<string | null>(null);
   const [watchRoulette, setWatchRoulette] = useState(false);
   const [watchedCaseHint, setWatchedCaseHint] = useState<any>(null);
+  const seenCaseSigRef = useRef<string | null>(null);
 
-  const availableHunters = players.filter(p => p.id !== excludePlayerId && p.connected);
+  // Exclude spectators, disconnected players, the round target, and yourself.
+  const availableHunters = useMemo(
+    () =>
+      players.filter(
+        (p) =>
+          !p.spectator &&
+          p.connected &&
+          p.id !== excludePlayerId &&
+          p.id !== state.youId,
+      ),
+    [players, excludePlayerId, state.youId],
+  );
+
+  const guessedIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const lp of state.livePins) {
+      if (lp.confirmed) set.add(lp.playerId);
+    }
+    if (state.result) {
+      for (const g of state.result.guesses) set.add(g.playerId);
+    }
+    return set;
+  }, [state.livePins, state.result]);
+
+  const liveViewIds = useMemo(
+    () => new Set(views.map((v) => v.playerId)),
+    [views],
+  );
 
   useEffect(() => {
-    if (!activeId && availableHunters.length > 0) {
-      setActiveId(availableHunters[0].id);
-    } else if (activeId && !availableHunters.find(h => h.id === activeId)) {
-      setActiveId(availableHunters.length > 0 ? availableHunters[0].id : null);
-    }
-  }, [activeId, availableHunters]);
-
-  const activeView = views.find(v => v.playerId === activeId);
-  
-  const fallbackView = useMemo(() => {
-    if (!state.currentTarget) return null;
-    return {
-      panoId: state.currentTarget.panoId,
-      heading: state.currentTarget.heading || 0,
-      pitch: state.currentTarget.pitch || 0,
-      zoom: 1
+    // Prefer an active (not-yet-guessed) hunter with a live camera feed,
+    // falling back to any active hunter, then any available hunter.
+    const pickBest = () => {
+      const activeWithView = availableHunters.find(
+        (h) => !guessedIds.has(h.id) && liveViewIds.has(h.id),
+      );
+      if (activeWithView) return activeWithView.id;
+      const anyActive = availableHunters.find((h) => !guessedIds.has(h.id));
+      if (anyActive) return anyActive.id;
+      return availableHunters[0]?.id ?? null;
     };
-  }, [state.currentTarget]);
+
+    if (!activeId) {
+      const best = pickBest();
+      if (best) setActiveId(best);
+      return;
+    }
+
+    const stillPresent = availableHunters.some((h) => h.id === activeId);
+    if (!stillPresent) {
+      setActiveId(pickBest());
+      return;
+    }
+
+    // If the currently watched hunter just locked in their guess and someone
+    // else is still hunting, automatically switch to the next active hunter.
+    if (guessedIds.has(activeId)) {
+      const nextActive = availableHunters.find(
+        (h) => !guessedIds.has(h.id) && liveViewIds.has(h.id),
+      ) ?? availableHunters.find((h) => !guessedIds.has(h.id));
+      if (nextActive) setActiveId(nextActive.id);
+    }
+  }, [activeId, availableHunters, guessedIds, liveViewIds]);
+
+  // Reset watched case state when a new round/turn begins.
+  useEffect(() => {
+    setWatchRoulette(false);
+    setWatchedCaseHint(null);
+    seenCaseSigRef.current = null;
+  }, [state.roundKey]);
+
+  const activeView = views.find((v) => v.playerId === activeId);
+
+  const fallbackView = useMemo(() => {
+    if (state.currentTarget?.panoId) {
+      return {
+        panoId: state.currentTarget.panoId,
+        heading: state.currentTarget.heading || 0,
+        pitch: state.currentTarget.pitch || 0,
+        zoom: 1,
+      };
+    }
+    if (state.yourSpot?.panoId) {
+      return {
+        panoId: state.yourSpot.panoId,
+        heading: 0,
+        pitch: 0,
+        zoom: 1,
+      };
+    }
+    return null;
+  }, [state.currentTarget, state.yourSpot]);
 
   const viewToRender = activeView || fallbackView;
 
+  // Deduplicate liveCase across state broadcasts so the 5s roulette plays only
+  // once per opened or rerolled case instead of re-triggering on every update.
   useEffect(() => {
     if (!state.liveCase) return;
+    const sig = `${state.roundKey}:${state.liveCase.playerId}:${state.liveCase.hint.itemKey}`;
+    if (seenCaseSigRef.current === sig) return;
+    seenCaseSigRef.current = sig;
+
+    const hintToReveal = state.liveCase.hint;
     setWatchRoulette(true);
     setWatchedCaseHint(null);
     const timer = window.setTimeout(() => {
       setWatchRoulette(false);
-      setWatchedCaseHint(state.liveCase?.hint ?? null);
+      setWatchedCaseHint(hintToReveal ?? null);
     }, 5000);
     return () => window.clearTimeout(timer);
-  }, [state.liveCase]);
+  }, [state.liveCase, state.roundKey]);
+
+  const allowWatchFreeze = state.serverPickedLocation
+    ? state.players.filter((p) => !p.spectator && p.connected).length >= 2
+    : state.players.filter((p) => !p.spectator && p.connected).length >= 3;
 
   const watchedRoulette = useMemo(
-    () => (state.liveCase ? buildRoulette(state.liveCase.hint) : null),
-    [state.liveCase],
+    () =>
+      state.liveCase
+        ? buildRoulette(state.liveCase.hint, {
+            allowFreeze: allowWatchFreeze,
+            enabledTiers: state.settings.caseTiers,
+          })
+        : null,
+    [state.liveCase, allowWatchFreeze, state.settings.caseTiers],
   );
+
+  const findingTime = state.settings.findingTimeLimit || 0;
 
   return (
     <div className="full-bleed">
-      <div className="round-play">
+      <div className={`round-play${hasDuelHud ? " has-duel-hud" : ""}`}>
         <div className="round-streetview watch-view">
-          
-          <div className="watch-target-heading" style={{ zIndex: 10 }}>
-            <strong>{title}</strong>
-            <span>{emptyHint}</span>
+          <div className="watch-panel" role="status">
+            <div className="watch-panel-head">
+              <div className="row" style={{ justifyContent: "space-between", gap: 8 }}>
+                <strong>
+                  <Eye size={15} strokeWidth={1.5} aria-hidden="true" style={{ color: "var(--accent)" }} />
+                  <span>{title}</span>
+                </strong>
+                <span className="mono muted" style={{ fontSize: 11 }}>
+                  {roundLabel}
+                </span>
+              </div>
+              <span className="watch-panel-sub">{emptyHint}</span>
+            </div>
+
+            {availableHunters.length > 0 && (
+              <div className="watch-panel-list">
+                <div className="roster-head">
+                  <span>{t("Watching")}</span>
+                  <span className="roster-count">
+                    {current}/{total}
+                  </span>
+                </div>
+                <div className="roster-list">
+                  {availableHunters.map((p) => {
+                    const isWatching = activeId === p.id;
+                    const hasGuessed = guessedIds.has(p.id);
+                    const isLive = !hasGuessed && liveViewIds.has(p.id);
+
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        className={`ghost roster-player${isWatching ? " is-selected" : ""}`}
+                        onClick={() => setActiveId(p.id)}
+                        style={{ width: "100%", justifyContent: "flex-start" }}
+                      >
+                        <span className="roster-avatar" aria-hidden="true">
+                          <img className="emoji-img" src={emojiUrl(p.emoji)} alt="" />
+                        </span>
+                        <span className="roster-name">{p.name}</span>
+                        <span className="roster-status row" style={{ gap: 6 }}>
+                          {isLive && <span className="watch-live-dot" aria-hidden="true" />}
+                          <span>
+                            {hasGuessed
+                              ? t("guessed")
+                              : isWatching
+                                ? t("Live")
+                                : t("searching…")}
+                          </span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
 
           {viewToRender ? (
             <StreetView
-              // Ключ принудительно перерисовывает панораму при смене игрока или локации в демке
-              key={activeId ? `view-${activeId}-${viewToRender.panoId}` : `fallback-${viewToRender.panoId}`}
+              key={`watch-${state.roundKey}`}
               mode="pano"
               panoId={viewToRender.panoId}
               follow={viewToRender}
@@ -319,7 +491,7 @@ function WatchView({
           {watchRoulette && (
             <div className="roulette-overlay">
               <div className="roulette-window">
-                <div className="roulette-pointer">▼</div>
+                <div className="roulette-pointer" aria-hidden="true" />
                 <div
                   className="roulette-strip"
                   style={{
@@ -332,10 +504,10 @@ function WatchView({
                     <div
                       key={index}
                       className={`roulette-card${item.isWinner ? " winner" : ""}`}
-                      style={{ borderBottom: `4px solid ${item.color}` }}
+                      style={{ borderBottom: `3px solid ${item.color}` }}
                     >
                       <span style={{ color: item.color }}>
-                        {item.name.ru || item.name.en}
+                        {item.name[language] || item.name.en}
                       </span>
                     </div>
                   ))}
@@ -343,42 +515,15 @@ function WatchView({
               </div>
             </div>
           )}
-          
-          <div className="roster" role="status" style={{ bottom: "20px", top: "auto" }}>
-            <div className="roster-head">
-              <span>{t("Watching")}</span>
-            </div>
-            <div className="roster-list">
-              {availableHunters.map(p => {
-                const isWatching = activeId === p.id;
-                const hasGuessed = state.livePins.some(lp => lp.playerId === p.id && lp.confirmed) ||
-                                   (state.result && state.result.guesses.some(g => g.playerId === p.id));
-                
-                return (
-                  <button
-                    key={p.id}
-                    className={`roster-player ${hasGuessed ? "is-hidden" : "is-waiting"} ${isWatching ? "is-selected" : ""}`}
-                    onClick={() => setActiveId(p.id)}
-                    style={{
-                      width: "100%", textAlign: "left", cursor: "pointer",
-                      border: "none", background: isWatching ? "var(--bg-elev-2)" : "transparent"
-                    }}
-                  >
-                    <span className="roster-avatar" aria-hidden="true">
-                      <img className="emoji-img" src={emojiUrl(p.emoji)} alt="" />
-                    </span>
-                    <span className="roster-name">{p.name}</span>
-                    <span className="roster-status">
-                      {hasGuessed ? t("hidden") : isWatching ? t("Watching") : t("picking…")}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
         </div>
 
-        <FloatingMap title={t("Guesses")} className="hiding-map-window">
+        {(findingTime > 0 || state.deadlineAt != null) && (
+          <div className="round-hud">
+            <Timer seconds={findingTime} deadlineAt={state.deadlineAt} />
+          </div>
+        )}
+
+        <FloatingMap title={t("Guesses")} className="watch-map-window">
           <MapPicker markers={markers} fitToContent={false} caseHint={watchedCaseHint} />
         </FloatingMap>
       </div>
@@ -407,14 +552,13 @@ export default function FindingPhase(props: Props) {
     ? t("Round") + " " + (state.currentRound + 1)
     : t("Round") + " " + (state.currentRound + 1) + " " + t("of") + " " + state.totalRounds;
 
-  const [caseHint, setCaseHint] = useState<any>(null);
+  const [caseHint, setCaseHint] = useState<any>(() => state.yourCaseHint ?? null);
   const [rouletteActive, setRouletteActive] = useState(false);
   const [rouletteItems, setRouletteItems] = useState<any[]>([]);
   const [rouletteWinnerIndex, setRouletteWinnerIndex] = useState(45);
   const [rouletteStopOffset, setRouletteStopOffset] = useState(0);
   const [winModalHint, setWinModalHint] = useState<any>(null);
   const [activeSpell, setActiveSpell] = useState<SpellId | null>(null);
-  const [lootedSpellTarget, setLootedSpellTarget] = useState<LatLng | null>(null);
 
   const [showCheatMenu, setShowCheatMenu] = useState(false);
   const [cheatType, setCheatType] = useState<"circle" | "lat" | "lng" | "antipode" | "5k" | "outline_continent" | "outline_country">("circle");
@@ -425,24 +569,46 @@ export default function FindingPhase(props: Props) {
 
   const lastSent = useRef(0);
   const trailing = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rouletteTimerRef = useRef<number | null>(null);
   const onPreviewRef = useRef(onPreview);
   onPreviewRef.current = onPreview;
+  const onCaseOpenedRef = useRef(props.onCaseOpened);
+  onCaseOpenedRef.current = props.onCaseOpened;
 
-  useEffect(() => () => { if (trailing.current) clearTimeout(trailing.current); }, []);
+  useEffect(
+    () => () => {
+      if (trailing.current) clearTimeout(trailing.current);
+      if (rouletteTimerRef.current !== null) window.clearTimeout(rouletteTimerRef.current);
+    },
+    [],
+  );
 
   // Keyed on roundKey, not currentRound: in classic multiplayer currentRound is
   // the cycle index and does not change between targets, so keying on it left
   // the previous target's case hint on screen and kept the case button hidden
   // for the rest of the cycle.
   useEffect(() => {
+    if (rouletteTimerRef.current !== null) {
+      window.clearTimeout(rouletteTimerRef.current);
+      rouletteTimerRef.current = null;
+    }
+    setRouletteActive(false);
     setGuess(null);
-    setCaseHint(null);
+    setCaseHint(state.yourCaseHint ?? null);
     setWinModalHint(null);
     setActiveSpell(null);
-    setLootedSpellTarget(null);
-    props.onCaseOpened?.(null);
+    onCaseOpenedRef.current?.(state.yourCaseHint ?? null);
     if (trailing.current) clearTimeout(trailing.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.roundKey]);
+
+  // Restore an already-opened case after a page refresh or reconnect.
+  useEffect(() => {
+    if (state.yourCaseHint && !caseHint && !rouletteActive) {
+      setCaseHint(state.yourCaseHint);
+      onCaseOpenedRef.current?.(state.yourCaseHint);
+    }
+  }, [state.yourCaseHint, caseHint, rouletteActive]);
 
   const sendPreview = useCallback((at: LatLng) => {
     const wait = PREVIEW_THROTTLE_MS - (Date.now() - lastSent.current);
@@ -458,6 +624,13 @@ export default function FindingPhase(props: Props) {
     }
   }, []);
 
+  const connectedSeatedCount = state.players.filter(
+    (p) => !p.spectator && p.connected,
+  ).length;
+  const allowFreeze = state.serverPickedLocation
+    ? connectedSeatedCount >= 2
+    : connectedSeatedCount >= 3;
+
   async function handleOpenCase() {
     if (rouletteActive || caseHint) return;
 
@@ -469,34 +642,47 @@ export default function FindingPhase(props: Props) {
     }
 
     if (res && res.ok && res.hint) {
-      // The server already added the spell to the inventory; the next state
-      // broadcast carries the new count, so nothing to do here.
-      if (res.hint.spellTarget) setLootedSpellTarget(res.hint.spellTarget);
-
-      const roulette = buildRoulette(res.hint);
+      const roulette = buildRoulette(res.hint, {
+        allowFreeze,
+        enabledTiers: state.settings.caseTiers,
+      });
       setRouletteItems(roulette.items);
       setRouletteWinnerIndex(roulette.winnerIndex);
       setRouletteStopOffset(roulette.stopOffset);
       setRouletteActive(true);
 
-      setTimeout(() => {
+      if (rouletteTimerRef.current !== null) {
+        window.clearTimeout(rouletteTimerRef.current);
+      }
+      const expectedRoundKey = state.roundKey;
+      rouletteTimerRef.current = window.setTimeout(() => {
+        rouletteTimerRef.current = null;
+        if (expectedRoundKey !== state.roundKey) return;
         setCaseHint(res.hint);
         setWinModalHint(res.hint);
-        props.onCaseOpened?.(res.hint);
+        onCaseOpenedRef.current?.(res.hint);
         setRouletteActive(false);
       }, 5000);
     }
   }
 
-  // The server sends the answer only to players who own a spell, so this works
-  // in a normal game (not just with cheats on) and survives a refresh.
-  const spellTarget = state.spellTarget ?? state.currentTarget?.realCoords ?? lootedSpellTarget;
   const spellCount = totalSpells(state.yourSpells);
 
-  function handleSpellUsed(id: SpellId) {
-    props.onSpellConsumed(id);
-    setActiveSpell(null);
-  }
+  const handleCastMapSpell = useCallback(
+    async (
+      id: SpellId,
+      at: LatLng,
+      radiusMeters?: number,
+    ): Promise<SpellEffect | null> => {
+      const res = await props
+        .onSpellConsumed(id, at, radiusMeters)
+        .catch(() => ({ ok: false as const }));
+      if (!res || !res.ok || !("effect" in res) || !res.effect) return null;
+      setActiveSpell(null);
+      return res.effect;
+    },
+    [props],
+  );
 
   // Server spells (freeze / reroll) are applied by the server. FREEZE only
   // needs the charge spent; REROLL returns the replacement hint, which has to
@@ -510,7 +696,6 @@ export default function FindingPhase(props: Props) {
       setCaseHint(res.hint);
       setWinModalHint(res.hint);
       props.onCaseOpened?.(res.hint);
-      if (res.hint.spellTarget) setLootedSpellTarget(res.hint.spellTarget);
     }
   }
 
@@ -543,22 +728,40 @@ export default function FindingPhase(props: Props) {
     };
 
     if (cheatType === "circle") {
-      const radiusMeters = cheatValue * 1000;
+      const radiusMeters = Math.max(1000, cheatValue * 1000);
       const angle = Math.random() * Math.PI * 2;
       const r = Math.random() * (radiusMeters * 0.7);
-      const latOffset = (r / 111320) * Math.cos(angle);
-      const lngOffset = (r / (111320 * Math.cos(coords.lat * (Math.PI / 180)))) * Math.sin(angle);
+      const angular = r / 6_371_000;
+      const lat1 = (coords.lat * Math.PI) / 180;
+      const lng1 = (coords.lng * Math.PI) / 180;
+      const sinLat2 =
+        Math.sin(lat1) * Math.cos(angular) +
+        Math.cos(lat1) * Math.sin(angular) * Math.cos(angle);
+      const lat2 = Math.asin(Math.max(-1, Math.min(1, sinLat2)));
+      const y = Math.sin(angle) * Math.sin(angular) * Math.cos(lat1);
+      const x = Math.cos(angular) - Math.sin(lat1) * Math.sin(lat2);
+      const lng2 = lng1 + Math.atan2(y, x);
+      const centerLat = Math.max(-90, Math.min(90, (lat2 * 180) / Math.PI));
+      const centerLng = ((((lng2 * 180) / Math.PI) + 540) % 360) - 180;
 
-      hintData.circle = { center: { lat: coords.lat + latOffset, lng: coords.lng + lngOffset }, radiusMeters };
+      hintData.circle = { center: { lat: centerLat, lng: centerLng }, radiusMeters };
       hintData.hintValue = { ru: `Радиус ${cheatValue} км`, en: `Radius ${cheatValue} km` };
     } else if (cheatType === "lat" || cheatType === "lng") {
-      const widthDegrees = cheatValue;
+      const widthDegrees = Math.max(0.01, cheatValue);
       const offset = (Math.random() - 0.5) * (widthDegrees * 0.8);
       if (cheatType === "lat") {
-        hintData.band = { min: coords.lat + offset - widthDegrees / 2, max: coords.lat + offset + widthDegrees / 2, axis: "lat" };
+        hintData.band = {
+          min: Math.max(-90, coords.lat + offset - widthDegrees / 2),
+          max: Math.min(90, coords.lat + offset + widthDegrees / 2),
+          axis: "lat",
+        };
         hintData.hintValue = { ru: `Полоса широты ${widthDegrees}°`, en: `Lat Band ${widthDegrees}°` };
       } else {
-        hintData.band = { min: coords.lng + offset - widthDegrees / 2, max: coords.lng + offset + widthDegrees / 2, axis: "lng" };
+        hintData.band = {
+          min: Math.max(-180, coords.lng + offset - widthDegrees / 2),
+          max: Math.min(180, coords.lng + offset + widthDegrees / 2),
+          axis: "lng",
+        };
         hintData.hintValue = { ru: `Полоса долготы ${widthDegrees}°`, en: `Lng Band ${widthDegrees}°` };
       }
     } else if (cheatType === "antipode") {
@@ -627,14 +830,26 @@ export default function FindingPhase(props: Props) {
   // A spectator has no seat: they watch the round without a guess map. The
   // server never sends them a target or a spell answer, so this is purely a
   // read-only view of the same live pins the target sees.
-  if (state.youAreSpectator) {
+  const hasDuelHud =
+    state.settings.gameMode === "hp" && connectedSeatedCount === 2;
+
+  const mePlayer = state.players.find((p) => p.id === state.youId);
+  const youAreEliminatedHp =
+    state.settings.gameMode === "hp" &&
+    Boolean(mePlayer && !mePlayer.spectator && mePlayer.hp <= 0);
+
+  if (state.youAreSpectator || youAreEliminatedHp) {
     return (
       <>
         <HpHealthHud state={state} variant="watch" />
         <WatchView
           roundLabel={roundLabel}
-          title={t("Spectating")}
-          emptyHint={t("Waiting for the round to end...")}
+          title={youAreEliminatedHp ? t("Eliminated") : t("Spectating")}
+          emptyHint={
+            youAreEliminatedHp
+              ? t("You have been eliminated — watching remaining players.")
+              : t("Waiting for the round to end...")
+          }
           markers={liveMarkers}
           views={state.liveViews}
           current={state.guessedCount}
@@ -642,6 +857,7 @@ export default function FindingPhase(props: Props) {
           players={state.players}
           excludePlayerId={state.currentTarget?.id}
           state={state}
+          hasDuelHud={hasDuelHud}
         />
       </>
     );
@@ -652,16 +868,17 @@ export default function FindingPhase(props: Props) {
       <>
         <HpHealthHud state={state} variant="watch" />
         <WatchView
-          roundLabel={roundLabel} 
-          title={state.youAreTarget ? t("Everyone's hunting for you 🔎") : t("Guess locked in ✅")} 
-          emptyHint={t("Waiting for the others.")} 
-          markers={liveMarkers} 
-          views={state.liveViews} 
-          current={state.guessedCount} 
-          total={state.expectedGuessers} 
-          players={state.players} 
-          excludePlayerId={state.youAreTarget ? state.youId : state.currentTarget?.id} 
+          roundLabel={roundLabel}
+          title={state.youAreTarget ? t("Everyone's hunting for you 🔎") : t("Guess locked in ✅")}
+          emptyHint={t("Waiting for the others.")}
+          markers={liveMarkers}
+          views={state.liveViews}
+          current={state.guessedCount}
+          total={state.expectedGuessers}
+          players={state.players}
+          excludePlayerId={state.youAreTarget ? state.youId : state.currentTarget?.id}
           state={state}
+          hasDuelHud={hasDuelHud}
         />
       </>
     );
@@ -676,38 +893,45 @@ export default function FindingPhase(props: Props) {
 
   return (
     <div className="full-bleed">
-      <div style={{ position: "absolute", left: 20, top: "50%", transform: "translateY(-50%)", zIndex: 1000, display: "flex", flexDirection: "column", gap: 12 }}>
+      <div className="hud-left-actions">
         {state.settings.cheatsEnabled && state.currentTarget?.realCoords && !caseHint && (
           <button
             type="button"
+            className="hud-action-btn"
             onClick={() => setShowCheatMenu(true)}
-            style={{ background: "gold", color: "black", padding: "12px 18px", border: "2px solid #000", borderRadius: 8, cursor: "pointer", fontWeight: "bold", boxShadow: "0 4px 12px rgba(0,0,0,0.4)" }}
           >
-            🔮 {t("Cheats")}
+            <SlidersHorizontal size={16} strokeWidth={1.5} aria-hidden="true" />
+            <span>{t("Cheats")}</span>
           </button>
         )}
 
         {state.settings.caseEnabled && !caseHint && (
           <button
             type="button"
+            className="hud-action-btn hud-action-btn--case"
             onClick={handleOpenCase}
             disabled={rouletteActive}
-            style={{ background: rouletteActive ? "#2b3ba8" : "#4b69ff", color: "white", padding: "12px 18px", border: "2px solid #000", borderRadius: 8, cursor: rouletteActive ? "not-allowed" : "pointer", fontWeight: "bold", boxShadow: "0 4px 12px rgba(0,0,0,0.4)" }}
           >
-            {rouletteActive ? t("Opening...") : `🎁 ${t("Classic Case")}`}
+            <Package size={16} strokeWidth={1.5} aria-hidden="true" />
+            <span>{rouletteActive ? t("Opening...") : t("Classic Case")}</span>
           </button>
         )}
 
-        {/* Pity timer: a visible countdown to a guaranteed better tier. */}
         {state.settings.caseEnabled && state.casePity > 0 && (
           <div className="case-pity" title={t("Guaranteed better tier soon")}>
-            🎯 {t("Pity")} {state.casePity}/{state.casePityMax}
+            <Target size={14} strokeWidth={1.5} aria-hidden="true" />
+            <span>
+              {t("Pity")} {state.casePity}/{state.casePityMax}
+            </span>
           </div>
         )}
 
         {frozen && (
           <div className="freeze-banner" role="status">
-            ❄️ {t("Frozen")} — {frozenLeft}s
+            <Snowflake size={14} strokeWidth={1.5} aria-hidden="true" />
+            <span>
+              {t("Frozen")} — {frozenLeft}s
+            </span>
           </div>
         )}
       </div>
@@ -715,7 +939,7 @@ export default function FindingPhase(props: Props) {
       {rouletteActive && (
         <div className="roulette-overlay">
           <div className="roulette-window">
-            <div className="roulette-pointer">▼</div>
+            <div className="roulette-pointer" aria-hidden="true" />
             <div
               className="roulette-strip"
               style={{
@@ -728,16 +952,9 @@ export default function FindingPhase(props: Props) {
                 <div
                   key={i}
                   className={`roulette-card ${item.isWinner ? "winner" : ""}`}
-                  style={{
-                    borderBottom: `4px solid ${item.color}`,
-                    padding: "0 16px",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    textAlign: "center"
-                  }}
+                  style={{ borderBottom: `3px solid ${item.color}` }}
                 >
-                  <span style={{ color: item.color, fontSize: "0.9rem", fontWeight: "bold", wordBreak: "break-word" }}>
+                  <span style={{ color: item.color, wordBreak: "break-word" }}>
                     {item.name[lang] || item.name.ru || item.name}
                   </span>
                 </div>
@@ -748,114 +965,176 @@ export default function FindingPhase(props: Props) {
       )}
 
       {winModalHint && (
-        <div style={{ position: "fixed", inset: 0, backgroundColor: "rgba(0,0,0,0.75)", zIndex: 99999, display: "flex", alignItems: "center", justifyContent: "center" }}>
-          <div ref={winModalRef} role="dialog" aria-modal="true" aria-label={winModalHint.tierName[lang] || winModalHint.tierName.ru || winModalHint.tierName} style={{ background: "var(--bg-elev-1)", padding: "28px", borderRadius: "16px", border: `3px solid ${winModalHint.tierColor}`, minWidth: "320px", textAlign: "center", boxShadow: "0 8px 32px rgba(0,0,0,0.8)", display: "flex", flexDirection: "column", gap: "16px" }}>
-            <h2 style={{ margin: 0, color: winModalHint.tierColor, fontSize: "1.5rem" }}>
-              🎉 {winModalHint.tierName[lang] || winModalHint.tierName.ru || winModalHint.tierName}
-            </h2>
-            <div style={{ fontSize: "1.1rem", fontWeight: 600 }}>
+        <div className="modal-backdrop" onClick={() => setWinModalHint(null)}>
+          <div
+            ref={winModalRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label={winModalHint.tierName[lang] || winModalHint.tierName.ru || winModalHint.tierName}
+            className="modal stack"
+            style={{
+              width: "min(380px, 100%)",
+              textAlign: "center",
+              borderTop: `3px solid ${winModalHint.tierColor}`,
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <span className="eyebrow mono" style={{ color: winModalHint.tierColor }}>
+              {winModalHint.tierName[lang] || winModalHint.tierName.ru || winModalHint.tierName}
+            </span>
+            <h2 className="title" style={{ fontSize: 20 }}>
               {winModalHint.hintTitle[lang] || winModalHint.hintTitle.ru || winModalHint.hintTitle}
-            </div>
-            <div style={{ color: "var(--muted)", fontSize: "0.95rem" }}>
+            </h2>
+            <p className="secondary-text" style={{ margin: 0 }}>
               {winModalHint.hintValue[lang] || winModalHint.hintValue.ru || winModalHint.hintValue}
-            </div>
+            </p>
             {winModalHint.spell && (
-              <div style={{ color: "#c084fc", fontSize: "0.9rem", fontWeight: 600 }}>
-                ✨ {t("Added to your spell bar")}
+              <div
+                className="row"
+                style={{ justifyContent: "center", gap: 6, color: "var(--accent)", fontSize: 13 }}
+              >
+                <Sparkles size={14} strokeWidth={1.5} aria-hidden="true" />
+                <span>{t("Added to your spell bar")}</span>
               </div>
             )}
-            <button
-              type="button"
-              className="btn-primary"
-              onClick={() => setWinModalHint(null)}
-              style={{ padding: "10px 24px", marginTop: "8px", alignSelf: "center", backgroundColor: winModalHint.tierColor, color: "#000", fontWeight: "bold" }}
-            >
-              {t("OK")}
-            </button>
+            <div className="row" style={{ justifyContent: "center" }}>
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={() => setWinModalHint(null)}
+              >
+                {t("OK")}
+              </button>
+            </div>
           </div>
         </div>
       )}
 
       {showCheatMenu && (
-        <div
-          onClick={() => setShowCheatMenu(false)}
-          style={{ position: "fixed", inset: 0, backgroundColor: "rgba(0,0,0,0.7)", zIndex: 99999, display: "flex", alignItems: "center", justifyContent: "center" }}
-        >
+        <div className="modal-backdrop" onClick={() => setShowCheatMenu(false)}>
           <div
             ref={cheatMenuRef}
             role="dialog"
             aria-modal="true"
             aria-label={tCheat("Чит-Меню", "Cheat Menu")}
+            className="modal stack"
+            style={{ width: "min(420px, 100%)" }}
             onClick={(e) => e.stopPropagation()}
-            style={{ background: "var(--bg-elev-1)", padding: "28px", minWidth: "360px", borderRadius: "12px", border: "1px solid var(--border-color)", boxShadow: "0 8px 32px rgba(0,0,0,0.9)", display: "flex", flexDirection: "column", gap: "20px" }}
           >
-            <div className="row" style={{ justifyContent: "space-between", alignItems: "center", borderBottom: "1px solid var(--border-color)", paddingBottom: "12px" }}>
-              <h3 style={{ margin: 0, fontSize: "1.2rem" }}>🔮 {tCheat("Чит-Меню", "Cheat Menu")}</h3>
-            </div>
+            <button
+              type="button"
+              className="ghost modal-x"
+              onClick={() => setShowCheatMenu(false)}
+              aria-label={t("Close")}
+            >
+              <X size={16} strokeWidth={1.5} aria-hidden="true" />
+            </button>
+            <h3 className="title" style={{ fontSize: 20 }}>
+              {tCheat("Чит-меню", "Cheat menu")}
+            </h3>
 
-            <div className="setting-row" style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-              <label style={{ fontWeight: 500 }}>{tCheat("Тип Зоны", "Zone Type")}</label>
-              <select value={cheatType} onChange={(e) => setCheatType(e.target.value as any)} style={{ padding: "10px", background: "var(--bg-elev-2)", color: "#fff", border: "1px solid var(--border-color)", borderRadius: "6px" }}>
-                <option value="circle">{tCheat("Круг (Радиус)", "Circle (Radius)")}</option>
-                <option value="lat">{tCheat("Широта (Latitude)", "Latitude Band")}</option>
-                <option value="lng">{tCheat("Долгота (Longitude)", "Longitude Band")}</option>
-                <option value="antipode">{tCheat("Зеркало экватора", "Equator Mirror")}</option>
-                <option value="5k">{tCheat("Точные координаты (5K)", "Exact Coordinates (5K)")}</option>
-                <option value="outline_continent">{tCheat("Обводка (Континент)", "Outline (Continent)")}</option>
-                <option value="outline_country">{tCheat("Обводка (Страна)", "Outline (Country)")}</option>
+            <div className="stack" style={{ gap: 6 }}>
+              <label className="setting-label">{tCheat("Тип зоны", "Zone type")}</label>
+              <select value={cheatType} onChange={(e) => setCheatType(e.target.value as any)}>
+                <option value="circle">{tCheat("Круг (радиус)", "Circle (radius)")}</option>
+                <option value="lat">{tCheat("Широта (Latitude)", "Latitude band")}</option>
+                <option value="lng">{tCheat("Долгота (Longitude)", "Longitude band")}</option>
+                <option value="antipode">{tCheat("Зеркало экватора", "Equator mirror")}</option>
+                <option value="5k">{tCheat("Точные координаты (5K)", "Exact coordinates (5K)")}</option>
+                <option value="outline_continent">{tCheat("Обводка (континент)", "Outline (continent)")}</option>
+                <option value="outline_country">{tCheat("Обводка (страна)", "Outline (country)")}</option>
               </select>
             </div>
 
             {(cheatType === "circle" || cheatType === "lat" || cheatType === "lng") && (
-              <div className="setting-row" style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-                <label style={{ fontWeight: 500 }}>{cheatType === "circle" ? tCheat("Ширина в КМ", "Width in KM") : tCheat("Ширина в градусах", "Width in Degrees")}</label>
-                <input type="number" value={cheatValue} onChange={(e) => setCheatValue(Number(e.target.value))} style={{ padding: "10px", background: "var(--bg-elev-2)", color: "#fff", border: "1px solid var(--border-color)", borderRadius: "6px" }} />
+              <div className="stack" style={{ gap: 6 }}>
+                <label className="setting-label">
+                  {cheatType === "circle"
+                    ? tCheat("Ширина в км", "Width in km")
+                    : tCheat("Ширина в градусах", "Width in degrees")}
+                </label>
+                <input
+                  type="number"
+                  value={cheatValue}
+                  onChange={(e) => setCheatValue(Number(e.target.value))}
+                />
               </div>
             )}
 
-            <p className="muted" style={{ fontSize: "0.8rem", lineHeight: 1.4, margin: 0 }}>
-              {tCheat("* Локация будет смещена от центра зоны случайным образом.", "* Target will be randomly offset from the center.")}
+            <p className="muted" style={{ margin: 0 }}>
+              {tCheat(
+                "Локация будет смещена от центра зоны случайным образом.",
+                "Target will be randomly offset from the center.",
+              )}
             </p>
 
-            <div className="row" style={{ justifyContent: "flex-end", marginTop: "12px", gap: "12px" }}>
-              <button type="button" onClick={props.onSpellsGranted} className="secondary" style={{ padding: "8px 16px" }}>
-                🎲 {tCheat("Получить заклинания", "Get Spells")}
+            <div className="row" style={{ justifyContent: "flex-end", gap: 8, flexWrap: "wrap" }}>
+              <button type="button" onClick={props.onSpellsGranted} className="secondary">
+                <Dices size={16} strokeWidth={1.5} aria-hidden="true" />
+                <span>{tCheat("Получить заклинания", "Get spells")}</span>
               </button>
-              <button type="button" onClick={() => setShowCheatMenu(false)} className="secondary" style={{ padding: "8px 16px" }}>{tCheat("Отмена", "Cancel")}</button>
-              <button type="button" onClick={applyCheat} className="btn-primary" style={{ backgroundColor: "#ff3333", color: "white", padding: "8px 16px" }}>{tCheat("Применить", "Apply")}</button>
+              <button
+                type="button"
+                onClick={() => setShowCheatMenu(false)}
+                className="secondary"
+              >
+                {tCheat("Отмена", "Cancel")}
+              </button>
+              <button type="button" onClick={applyCheat} className="accent-btn">
+                {tCheat("Применить", "Apply")}
+              </button>
             </div>
           </div>
         </div>
       )}
 
-      <div className="round-play">
+      <div className={`round-play${hasDuelHud ? " has-duel-hud" : ""}`}>
         <HpHealthHud state={state} />
-        
+
         <div className="round-streetview">
           <div className="overlay-top overlay-top--emoji">
-            {!state.serverPickedLocation && state.currentTarget && <span className="emoji-inline"><img className="emoji-img" src={emojiUrl(state.currentTarget.emoji)} alt="" /></span>}
-            <span>{state.serverPickedLocation ? <>{t("Where in the world is this?")} 🌍 ({roundLabel})</> : <>{t("Where is")} <strong>{state.currentTarget?.name}</strong> {t("hiding?")}</>}</span>
+            {!state.serverPickedLocation && state.currentTarget && (
+              <span className="emoji-inline">
+                <img className="emoji-img" src={emojiUrl(state.currentTarget.emoji)} alt="" />
+              </span>
+            )}
+            <span>
+              {state.serverPickedLocation ? (
+                <>
+                  {t("Where in the world is this?")}{" "}
+                  <span className="mono muted">({roundLabel})</span>
+                </>
+              ) : (
+                <>
+                  {t("Where is")} <strong>{state.currentTarget?.name}</strong> {t("hiding?")}
+                </>
+              )}
+            </span>
             {state.yourMovementMode === "NMPZ" && (
               <span className="nmpz-badge" role="status">
-                🔒 NMPZ
-                {(state.yourNmpzDuration ?? 0) > 0 && (
-                  <>
-                    {" · "}
-                    {blackoutInfo.phase === "blackout"
-                      ? t("Black screen")
-                      : blackoutInfo.phase === "visible"
-                        ? `${(Math.max(0, blackoutInfo.remainingMs) / 1000).toFixed(1)}${t("s_short")}`
-                        : `${state.yourNmpzDuration}${t("s_short")}`}
-                  </>
-                )}
+                <Lock size={12} strokeWidth={1.5} aria-hidden="true" />
+                <span>
+                  NMPZ
+                  {(state.yourNmpzDuration ?? 0) > 0 && (
+                    <>
+                      {" · "}
+                      {blackoutInfo.phase === "blackout"
+                        ? t("Black screen")
+                        : blackoutInfo.phase === "visible"
+                          ? `${(Math.max(0, blackoutInfo.remainingMs) / 1000).toFixed(1)}${t("s_short")}`
+                          : `${state.yourNmpzDuration}${t("s_short")}`}
+                    </>
+                  )}
+                </span>
               </span>
             )}
           </div>
           <StreetView
             mode="pano"
             panoId={state.currentTarget?.panoId}
-            onView={state.serverPickedLocation ? undefined : onView}
-            // NMPZ: the server records the rule, the panorama enforces it.
+            initialHeading={state.currentTarget?.heading}
+            initialPitch={state.currentTarget?.pitch}
+            onView={state.solo ? undefined : onView}
             movementMode={state.yourMovementMode}
             nmpzDuration={state.yourNmpzDuration}
             blackoutStorageKey={
@@ -872,21 +1151,23 @@ export default function FindingPhase(props: Props) {
             {(findingTime > 0 || state.deadlineAt != null) && (
               <Timer
                 seconds={findingTime}
-                // The server owns the phase clock; this deadline is the same one
-                // it will expire, so the display cannot drift from the truth.
                 deadlineAt={state.deadlineAt}
-                // Only submit a real pin. The old fallback guessed {0,0} — a
-                // scored guess in the Gulf of Guinea — so an idle player was
-                // penalised for a place they never picked.
-                onExpire={() => { if (guess) onGuess(guess); }}
+                onExpire={() => {
+                  if (guess) onGuess(guess);
+                }}
               />
             )}
 
             {caseHint && (
-              <div style={{ padding: "6px 10px", border: `2px solid ${caseHint.tierColor}`, borderRadius: 4, background: "rgba(0,0,0,0.85)", fontSize: 13 }}>
+              <div
+                className="case-hint-pill"
+                style={{ borderLeftColor: caseHint.tierColor }}
+              >
                 <strong style={{ color: caseHint.tierColor }}>
                   {caseHint.tierName[lang] || caseHint.tierName.ru || caseHint.tierName}
-                </strong>: {caseHint.hintTitle[lang] || caseHint.hintTitle.ru || caseHint.hintTitle} ({caseHint.hintValue[lang] || caseHint.hintValue.ru || caseHint.hintValue})
+                </strong>
+                : {caseHint.hintTitle[lang] || caseHint.hintTitle.ru || caseHint.hintTitle} (
+                {caseHint.hintValue[lang] || caseHint.hintValue.ru || caseHint.hintValue})
               </div>
             )}
           </div>
@@ -900,25 +1181,28 @@ export default function FindingPhase(props: Props) {
             <SpellBar
               counts={state.yourSpells}
               active={activeSpell}
-              disabled={!spellTarget}
+              disabled={false}
+              canFreeze={allowFreeze}
+              canReroll={Boolean(
+                state.settings.caseEnabled && (caseHint || state.yourCaseHint),
+              )}
               onSelect={setActiveSpell}
               onCast={handleServerSpell}
             />
             <div className="spell-map-canvas">
               <MapPicker
                 value={guess}
-                onChange={(p) => { setGuess(p); sendPreview(p); }}
+                onChange={(p) => {
+                  setGuess(p);
+                  sendPreview(p);
+                }}
                 onDrag={sendPreview}
                 markerIcon={state.youEmoji}
-                // No `restriction`: the guess map must always show the whole
-                // world, never be locked to (or zoomed into) the round's region.
                 resetViewKey={state.roundKey}
                 caseHint={caseHint}
                 markers={liveMarkers}
                 spell={activeSpell}
-                spellTarget={spellTarget}
-                scoreSettings={state.settings}
-                onSpellUsed={handleSpellUsed}
+                onCastSpell={handleCastMapSpell}
               />
             </div>
           </div>
@@ -927,17 +1211,27 @@ export default function FindingPhase(props: Props) {
 
       <div className="overlay-bar guess-confirm-bar">
         {frozen ? (
-          <span className="muted">
-            ❄️ {t("Frozen by a rival")} — {frozenLeft}s
+          <span className="row confirm-bar-prompt is-waiting" style={{ gap: 6 }}>
+            <Snowflake size={14} strokeWidth={1.5} aria-hidden="true" />
+            <span>
+              {t("Frozen by a rival")} — {frozenLeft}s
+            </span>
           </span>
         ) : (
           <>
-            {!guess && <span className="muted">{t("Click the map to place your guess.")}</span>}
-            {guess && <span className="muted">{t("Lock it in?")}</span>}
+            {!guess && (
+              <span className="confirm-bar-prompt is-waiting">
+                {t("Click the map to place your guess.")}
+              </span>
+            )}
+            {guess && (
+              <span className="confirm-bar-prompt">{t("Lock it in?")}</span>
+            )}
           </>
         )}
         <button
           type="button"
+          className="confirm-bar-btn"
           onClick={() => guess && onGuess(guess)}
           disabled={!guess || frozen}
         >

@@ -4,12 +4,6 @@ import { useState } from "react";
 import { getSfxSettings, setSfxEnabled, setSfxVolume } from "@/lib/sfx";
 import { useLanguage } from "@/lib/language";
 
-/**
- * Sound-effects toggle + volume slider. Always mounted behind a gate (a menu
- * panel or modal that starts closed), so reading localStorage in the lazy
- * useState initializer is safe — this markup never appears in the initial
- * server-rendered HTML, so there's nothing for hydration to mismatch against.
- */
 export default function SfxControl() {
   const { t } = useLanguage();
   const [settings, setSettings] = useState(() => getSfxSettings());
@@ -17,7 +11,7 @@ export default function SfxControl() {
   return (
     <div className="stack" style={{ gap: 8 }}>
       <label className="chat-toggle-row">
-        <span className="eyebrow">{t("Sound effects")}</span>
+        <span className="setting-label">{t("Sound effects")}</span>
         <button
           type="button"
           className={`toggle-btn${settings.enabled ? " toggle-btn--on" : ""}`}

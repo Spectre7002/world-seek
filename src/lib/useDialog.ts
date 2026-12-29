@@ -17,13 +17,15 @@ export function useDialog<T extends HTMLElement = HTMLDivElement>(
   enabled = true,
 ) {
   const ref = useRef<T | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!enabled) return;
     const node = ref.current;
     const previouslyFocused = document.activeElement as HTMLElement | null;
 
-    // Move focus into the dialog so keyboard users are not left behind it.
+    // Move focus into the dialog once on open, never on parent re-renders.
     const focusFirst = () => {
       const focusable = node?.querySelectorAll<HTMLElement>(FOCUSABLE);
       if (focusable && focusable.length > 0) focusable[0].focus();
@@ -34,7 +36,7 @@ export function useDialog<T extends HTMLElement = HTMLDivElement>(
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
         event.stopPropagation();
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (event.key !== "Tab" || !node) return;
@@ -58,7 +60,7 @@ export function useDialog<T extends HTMLElement = HTMLDivElement>(
       document.removeEventListener("keydown", onKeyDown, true);
       previouslyFocused?.focus?.();
     };
-  }, [onClose, enabled]);
+  }, [enabled]);
 
   return ref;
 }

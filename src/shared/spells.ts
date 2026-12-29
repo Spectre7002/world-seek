@@ -1,10 +1,13 @@
+import { computeScore, haversineKm } from "./scoring";
+import type { HeatmapCellEffect, LatLng, Settings, SpellEffect } from "./types";
+
 /**
  * The map spells. Shared by the lootbox engine, the UI and the map.
  *
  * Two families:
  *   - map spells (scry, arrow, echo, omen, compass, heatmap) are cast by
- *     clicking the guess map; the server only spends the charge, the effect is
- *     drawn client-side from `spellTarget`.
+ *     clicking the guess map; the server spends the charge and computes the
+ *     resulting geometric/score hint so target coordinates never leave the server.
  *   - server spells (freeze, reroll) change room state, so the server applies
  *     them and the client just renders the result.
  */
@@ -120,11 +123,166 @@ export function addOneSpellEach(counts: SpellCounts): SpellCounts {
   return next;
 }
 
-/** OMEN answers with a 1000-point bucket instead of the exact score. */
-export function spellScoreRange(points: number): string {
-  const start = Math.min(4000, Math.max(0, Math.floor(points / 1000) * 1000));
-  return `${start}-${start + 1000}`;
+/** OMEN answers with a 1000-point bucket (or 1/5th bucket when maxPoints < 1000) instead of the exact score. */
+export function spellScoreRange(points: number, maxPoints: number = 5000): string {
+  const safeMax = Number.isFinite(maxPoints) && maxPoints > 0 ? Math.round(maxPoints) : 5000;
+  const step = safeMax < 1000 ? Math.max(1, Math.ceil(safeMax / 5)) : 1000;
+  const maxBucketStart = Math.max(0, Math.ceil(safeMax / step) * step - step);
+  const start = Math.min(maxBucketStart, Math.max(0, Math.floor(points / step) * step));
+  return `${start}-${Math.min(Math.max(safeMax, start + step), start + step)}`;
 }
 
-/** FREEZE duration in ms. */
+/** FREEZE duration in ms (classic mode). */
 export const FREEZE_DURATION_MS = 20_000;
+
+/**
+ * FREEZE duration in HP mode (shorter than the 15s first-guess grace window so
+ * a frozen rival still gets a fair window to respond).
+ */
+export const HP_FREEZE_DURATION_MS = 8_000;
+
+export function bearingDegrees(from: LatLng, to: LatLng): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const lat1 = toRad(from.lat);
+  const lat2 = toRad(to.lat);
+  const dLng = toRad(to.lng - from.lng);
+  const y = Math.sin(dLng) * Math.cos(lat2);
+  const x =
+    Math.cos(lat1) * Math.sin(lat2) -
+    Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLng);
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+}
+
+const HEATMAP_CELLS = 3;
+const HEATMAP_SPAN_DEG = 60;
+const DEFAULT_SCRY_RADIUS_M = 500_000;
+
+function wrapLng(lng: number): number {
+  return ((((lng + 180) % 360) + 360) % 360) - 180;
+}
+
+/**
+ * Evaluate a map spell server-side against the real target so exact target
+ * coordinates never need to be sent to the client.
+ */
+export function evaluateMapSpell(
+  spell: SpellId,
+  at: LatLng,
+  target: LatLng,
+  settings: Pick<Settings, "maxPoints" | "scoreScaleKm">,
+  scryRadiusMeters?: number,
+): SpellEffect | null {
+  if (spell === "scry") {
+    const radiusMeters =
+      typeof scryRadiusMeters === "number" && Number.isFinite(scryRadiusMeters)
+        ? Math.max(50, Math.min(20_000_000, scryRadiusMeters))
+        : DEFAULT_SCRY_RADIUS_M;
+    const hit = haversineKm(at, target) * 1000 <= radiusMeters;
+    return { kind: "scry", at, radiusMeters, hit };
+  }
+
+  if (spell === "compass") {
+    return { kind: "compass", at, bearing: bearingDegrees(at, target) };
+  }
+
+  if (spell === "arrow") {
+    return { kind: "arrow", at, bearing: bearingDegrees(at, target) };
+  }
+
+  const distanceKm = haversineKm(at, target);
+
+  if (spell === "echo") {
+    return { kind: "echo", at, distanceKm };
+  }
+
+  if (spell === "omen") {
+    const score = computeScore(distanceKm, settings as Settings);
+    return {
+      kind: "omen",
+      at,
+      range: spellScoreRange(score, settings.maxPoints),
+    };
+  }
+
+  if (spell === "heatmap") {
+    const span = HEATMAP_SPAN_DEG;
+    const step = span / HEATMAP_CELLS;
+    // Clamp the 60° latitude window inside Web Mercator [-85, 85] so polar casts
+    // never produce invalid latitudes > 90° or collapse cells off the projection.
+    const clampedOriginLat = Math.max(-85, Math.min(85 - span, at.lat - span / 2));
+    const originLng = at.lng - span / 2;
+
+    const rawCells: Array<{
+      row: number;
+      col: number;
+      center: LatLng;
+      bounds: { north: number; south: number; east: number; west: number };
+      distance: number;
+    }> = [];
+
+    let minDist = Infinity;
+    let maxDist = -Infinity;
+    let bestIdx = 0;
+
+    for (let row = 0; row < HEATMAP_CELLS; row++) {
+      const south = clampedOriginLat + step * row;
+      const north = clampedOriginLat + step * (row + 1);
+      const cellLat = (south + north) / 2;
+      for (let col = 0; col < HEATMAP_CELLS; col++) {
+        const rawWest = originLng + step * col;
+        const rawEast = originLng + step * (col + 1);
+        const west = wrapLng(rawWest);
+        const east = wrapLng(rawEast);
+        const cellLng = wrapLng((rawWest + rawEast) / 2);
+        const center = { lat: cellLat, lng: cellLng };
+        const distance = haversineKm(center, target);
+        const idx = rawCells.length;
+        rawCells.push({
+          row,
+          col,
+          center,
+          bounds: { north, south, east, west },
+          distance,
+        });
+        if (distance < minDist) {
+          minDist = distance;
+          bestIdx = idx;
+        }
+        if (distance > maxDist) {
+          maxDist = distance;
+        }
+      }
+    }
+
+    const spread = maxDist - minDist;
+    const cells: HeatmapCellEffect[] = rawCells.map((c, idx) => {
+      if (idx === bestIdx) {
+        return {
+          row: c.row,
+          col: c.col,
+          bounds: c.bounds,
+          heat: 3,
+          isWarmest: true,
+        };
+      }
+      const rel = spread > 1e-6 ? (c.distance - minDist) / spread : 0;
+      const heat: 0 | 1 | 2 = rel < 0.38 ? 2 : rel < 0.72 ? 1 : 0;
+      return {
+        row: c.row,
+        col: c.col,
+        bounds: c.bounds,
+        heat,
+        isWarmest: false,
+      };
+    });
+
+    return {
+      kind: "heatmap",
+      at,
+      cells,
+      warmestCenter: rawCells[bestIdx].center,
+    };
+  }
+
+  return null;
+}

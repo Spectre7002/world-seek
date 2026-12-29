@@ -86,13 +86,30 @@ import {
 import type { z } from "zod";
 import { isAvailableMap, pickLocation } from "../src/server-logic/locations";
 import { isInsideSelectedRegion } from "../src/server-logic/countryValidator";
-import { isSpellId, SPELL_IDS } from "../src/shared/spells";
+import { evaluateMapSpell, isSpellId, SPELL_IDS } from "../src/shared/spells";
 import { dailySeed, generateSeed } from "../src/shared/rng";
 
 const MAX_ROOMS = 5000;
 const MAX_CONNECTIONS = 4000;
 const MAX_ROOMS_PER_SOCKET = 50;
 const CREATE_MIN_INTERVAL_MS = 1000;
+const RECONNECT_GRACE_MS = 15_000;
+
+// Pending room-close timers for transient disconnects in solo / 1v1 games.
+const disconnectGraceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function clearDisconnectGrace(code: string): void {
+  const key = code.toLowerCase();
+  const timer = disconnectGraceTimers.get(key);
+  if (timer) {
+    clearTimeout(timer);
+    disconnectGraceTimers.delete(key);
+  }
+}
+
+function minActiveSeats(room: Room): number {
+  return room.mode === "solo" ? 1 : 2;
+}
 
 function rateOk(socket: Socket, key: string, minIntervalMs: number): boolean {
   const data = socket.data as Record<string, number>;
@@ -146,7 +163,7 @@ function flushSystemMessages(io: Server, room: Room): void {
   }
 }
 
-function broadcastState(io: Server, room: Room): void {
+export function broadcastState(io: Server, room: Room): void {
   flushSystemMessages(io, room);
   for (let i = 0; i < room.players.length; i++) {
     const p = room.players[i];
@@ -160,7 +177,13 @@ function broadcastState(io: Server, room: Room): void {
 // returned when the room goes away.
 const roomCreators = new Map<string, string>();
 
+export function releaseRoomResources(io: Server, code: string): void {
+  clearDisconnectGrace(code);
+  releaseRoomCredit(io, code);
+}
+
 function closeRoom(io: Server, room: Room): void {
+  clearDisconnectGrace(room.code);
   for (let i = 0; i < room.players.length; i++) {
     const p = room.players[i];
     if (p.connected && p.socketId) {
@@ -195,6 +218,29 @@ function releaseRoomCredit(io: Server, code: string): void {
  * phase that can never complete, the clock expires it. This function only
  * handles the cases where the departure makes the phase completable *now*.
  */
+function advanceTargetExhausted(room: Room): boolean {
+  const currentCycle = room.cycleCount || 1;
+  const maxCycles = room.settings.multiplayerCycles || 5;
+  if (currentCycle < maxCycles && connectedPlayers(room).length >= 2) {
+    room.cycleCount = currentCycle + 1;
+    room.phase = "hiding";
+    room.order = [];
+    room.currentRound = 0;
+    for (let i = 0; i < room.players.length; i++) {
+      const p = room.players[i];
+      p.hiding = null;
+      p.hasHidden = false;
+      p.guesses = {};
+      p.livePin = null;
+      p.liveView = null;
+    }
+    refreshDeadline(room);
+    return false;
+  }
+  finishGame(room);
+  return false;
+}
+
 function advanceAfterDeparture(io: Server, room: Room, wasCurrentTarget: boolean): void {
   // Track whether this call moved the room into a new phase, so the deadline is
   // restamped once at the end instead of at every branch.
@@ -203,23 +249,40 @@ function advanceAfterDeparture(io: Server, room: Room, wasCurrentTarget: boolean
   if (room.phase === "hiding") {
     if (allConnectedHidden(room)) startFinding(room);
   } else if (room.phase === "finding") {
-    if (wasCurrentTarget && room.currentRound >= room.order.length) {
-      finishGame(room);
+    if (wasCurrentTarget) {
+      room.liveCase = null;
+      room.openedCases = {};
+      for (let i = 0; i < room.players.length; i++) {
+        room.players[i].frozenUntil = null;
+        room.players[i].livePin = null;
+        room.players[i].liveView = null;
+      }
+      if (room.currentRound >= room.order.length) {
+        advanceTargetExhausted(room);
+      } else {
+        enteredFinding = true;
+      }
     } else if (isServerPicked(room)) {
-      const connected = connectedPlayers(room);
-      const allHpGuessed =
-        connected.length > 0 &&
-        connected.every((p) => p.guesses["solo-" + room.currentRound]);
-      // Any actual guesser can trigger the score; requiring everyone to have
-      // guessed first meant a round could be skipped when one player was AFK.
-      const anyGuesser = connected.find((p) => p.guesses["solo-" + room.currentRound]);
-      if (allHpGuessed && anyGuesser) scoreSoloRound(room, anyGuesser.id);
+      const anyGuesser = room.players.find(
+        (p) => !p.spectator && Boolean(p.guesses["solo-" + room.currentRound]),
+      );
+      if (allServerPickedGuessed(room) && anyGuesser) {
+        scoreSoloRound(room, anyGuesser.id);
+      }
     } else if (allGuessed(room)) {
       scoreRound(room);
     }
   } else if (room.phase === "results" && wasCurrentTarget) {
-    if (room.currentRound >= room.order.length) finishGame(room);
-    else {
+    room.liveCase = null;
+    room.openedCases = {};
+    for (let i = 0; i < room.players.length; i++) {
+      room.players[i].frozenUntil = null;
+      room.players[i].livePin = null;
+      room.players[i].liveView = null;
+    }
+    if (room.currentRound >= room.order.length) {
+      advanceTargetExhausted(room);
+    } else {
       room.phase = "finding";
       enteredFinding = true;
     }
@@ -231,6 +294,83 @@ function advanceAfterDeparture(io: Server, room: Room, wasCurrentTarget: boolean
   if (enteredFinding) refreshDeadline(room);
 
   broadcastState(io, room);
+}
+
+/**
+ * Cleanly detach a socket from any previous room seat before binding it to a
+ * new one, preventing ghost connected seats and cross-room state broadcasts.
+ */
+function detachSocket(
+  io: Server,
+  socket: Socket,
+  keepCode?: string,
+  keepPlayerId?: string,
+): void {
+  const prev = lookupSocket(socket.id);
+  if (!prev) return;
+  if (
+    keepCode &&
+    prev.code.toLowerCase() === keepCode.toLowerCase() &&
+    prev.playerId === keepPlayerId
+  ) {
+    return;
+  }
+  unbindSocket(socket.id);
+  const oldRoom = getRoom(prev.code);
+  if (!oldRoom) return;
+  const oldPlayer = findPlayer(oldRoom, prev.playerId);
+  if (!oldPlayer) return;
+
+  const wasGM = isGameMaster(oldRoom, oldPlayer.id);
+  const res = removePlayer(oldRoom, oldPlayer.id);
+  if (!res.removed) return;
+
+  if (oldRoom.players.length === 0) {
+    clearDisconnectGrace(oldRoom.code);
+    releaseRoomCredit(io, oldRoom.code);
+    deleteRoom(oldRoom.code);
+    return;
+  }
+  if (wasGM) promoteGameMaster(oldRoom);
+  const active = connectedPlayers(oldRoom).length;
+  const inProgress = oldRoom.phase !== "lobby" && oldRoom.phase !== "finished";
+  if (inProgress && active < minActiveSeats(oldRoom)) {
+    closeRoom(io, oldRoom);
+    return;
+  }
+  advanceAfterDeparture(io, oldRoom, res.wasCurrentTarget);
+}
+
+function normalizeIncomingSettings(
+  incoming: Partial<Settings> | undefined,
+  connectedCount: number,
+): Partial<Settings> {
+  if (!incoming || typeof incoming !== "object") return {};
+  const clean = sanitizeSettings(incoming);
+  if (clean.selectedMap && !isAvailableMap(clean.selectedMap)) {
+    delete clean.selectedMap;
+  }
+  if (typeof incoming.cheatsEnabled === "boolean") clean.cheatsEnabled = incoming.cheatsEnabled;
+  if (typeof incoming.caseEnabled === "boolean") clean.caseEnabled = incoming.caseEnabled;
+  if (incoming.caseTiers !== undefined) {
+    clean.caseTiers = sanitizeCaseTiers(incoming.caseTiers);
+  }
+  if (incoming.caseOddsMode === "standard" || incoming.caseOddsMode === "better_odds") {
+    clean.caseOddsMode = incoming.caseOddsMode;
+  }
+  if (clean.gameMode === "hp" && connectedCount < 2) {
+    clean.gameMode = "classic";
+  }
+  if (clean.gameMode === "hp") {
+    clean.hidingTimeLimit = 0;
+  }
+  if (typeof incoming.seed === "string") {
+    const raw = incoming.seed.trim().slice(0, 40);
+    if (raw === "daily") clean.seed = dailySeed();
+    else if (raw === "random") clean.seed = generateSeed();
+    else clean.seed = raw;
+  }
+  return clean;
 }
 
 function seat(socket: Socket): { room: Room; playerId: string } | null {
@@ -280,10 +420,11 @@ export function registerHandlers(io: Server): void {
         ) {
           return ack({ ok: false, error: "server_full" });
         }
-        const cleanSettings = sanitizeSettings(parsed.settings);
-        if (cleanSettings.selectedMap && !isAvailableMap(cleanSettings.selectedMap)) {
-          delete cleanSettings.selectedMap;
-        }
+        const cleanSettings = normalizeIncomingSettings(
+          parsed.settings as Partial<Settings> | undefined,
+          1,
+        );
+        detachSocket(io, socket);
         const created = createRoom(
           toSafeString(parsed.gmName, 24),
           cleanSettings,
@@ -344,9 +485,13 @@ export function registerHandlers(io: Server): void {
               : { ok: false, error: result.error },
           );
         }
+        detachSocket(io, socket);
         result.player.socketId = socket.id;
         saveRoom(room);
         bindSocket(socket.id, room.code, result.player.id);
+        if (connectedPlayers(room).length >= minActiveSeats(room)) {
+          clearDisconnectGrace(room.code);
+        }
         ack({
           ok: true,
           sessionToken: result.player.sessionToken,
@@ -371,9 +516,16 @@ export function registerHandlers(io: Server): void {
         if (!room) return ack({ ok: false, error: "not_found" });
         const player = findByToken(room, toSafeString(parsed.sessionToken, 64));
         if (!player) return ack({ ok: false, error: "bad_token" });
+        detachSocket(io, socket, room.code, player.id);
+        if (player.socketId && player.socketId !== socket.id) {
+          unbindSocket(player.socketId);
+        }
         player.connected = true;
         player.socketId = socket.id;
         bindSocket(socket.id, room.code, player.id);
+        if (connectedPlayers(room).length >= minActiveSeats(room)) {
+          clearDisconnectGrace(room.code);
+        }
         ack({ ok: true, playerId: player.id });
         broadcastState(io, room);
         if (room.settings.textChat) {
@@ -394,44 +546,7 @@ export function registerHandlers(io: Server): void {
         }
         const incoming = parsed.settings as Partial<Settings> | undefined;
         if (incoming) {
-          const clean = sanitizeSettings(incoming);
-          if (clean.selectedMap && !isAvailableMap(clean.selectedMap)) {
-            delete clean.selectedMap;
-          }
-
-          // Принудительное присвоение новых булевых флагов
-          if (typeof incoming.cheatsEnabled === "boolean") clean.cheatsEnabled = incoming.cheatsEnabled;
-          if (typeof incoming.caseEnabled === "boolean") clean.caseEnabled = incoming.caseEnabled;
-          // Case tiers: whitelisted to known keys, and an empty list falls back
-          // to "all tiers" so the case can never become unrollable.
-          if (incoming.caseTiers !== undefined) {
-            clean.caseTiers = sanitizeCaseTiers(incoming.caseTiers);
-          }
-          // is1v1 is derived in projectFor from gameMode + connected count, so it
-          // is deliberately not accepted from the client.
-          if (incoming.caseOddsMode === "standard" || incoming.caseOddsMode === "better_odds") {
-            clean.caseOddsMode = incoming.caseOddsMode;
-          }
-          if (clean.gameMode === "hp" && connectedPlayers(s.room).length < 2) {
-            clean.gameMode = "classic";
-          }
-          if (clean.gameMode === "hp") {
-            clean.hidingTimeLimit = 0;
-          }
-          // Seed: an empty string means "random". Two shortcuts are resolved
-          // here so the client never has to know the date format or generate a
-          // seed itself:
-          //   "daily"  -> today's UTC date, so everyone plays the same game
-          //   "random" -> a fresh shareable seed
-          // A seed only affects server-picked locations, so it is harmless in
-          // classic mode.
-          if (typeof incoming.seed === "string") {
-            const raw = incoming.seed.trim().slice(0, 40);
-            if (raw === "daily") clean.seed = dailySeed();
-            else if (raw === "random") clean.seed = generateSeed();
-            else clean.seed = raw;
-          }
-
+          const clean = normalizeIncomingSettings(incoming, connectedPlayers(s.room).length);
           Object.assign(s.room.settings, clean);
           // The room-wide movement setting is a bulk default: changing it in
           // the lobby applies to every seat. The host can still override one
@@ -523,10 +638,15 @@ export function registerHandlers(io: Server): void {
       }
 
       const mode = s.room.settings.caseOddsMode || "better_odds";
+      // FREEZE only makes sense when there is at least one rival guesser
+      // (2+ players in HP, or 3+ players in classic where one player hides).
+      const activeCount = connectedPlayers(s.room).length;
+      const allowFreeze = isServerPicked(s.room) ? activeCount >= 2 : activeCount >= 3;
       const hintData = spinClassicCase(mode, targetLat, targetLng, {
         enabledTiers: s.room.settings.caseTiers,
         pity: opener.casePity,
         lastItem: opener.lastCaseItem,
+        allowFreeze,
       });
 
       opener.caseOpenedRound = turnKey;
@@ -547,6 +667,7 @@ export function registerHandlers(io: Server): void {
         emoji: opener.emoji,
         hint: hintData,
       };
+      s.room.openedCases = { ...(s.room.openedCases ?? {}), [opener.id]: hintData };
       broadcastState(io, s.room);
       cb({ ok: true, hint: hintData });
     });
@@ -559,7 +680,12 @@ export function registerHandlers(io: Server): void {
       if (!s.room.settings.cheatsEnabled) return reply(cb, { ok: false, reason: "rejected" });
       const player = findPlayer(s.room, s.playerId);
       if (!player) return reply(cb, { ok: false, reason: "rejected" });
-      for (const id of SPELL_IDS) player.spells[id] += 1;
+      const activeCount = connectedPlayers(s.room).length;
+      const allowFreeze = isServerPicked(s.room) ? activeCount >= 2 : activeCount >= 3;
+      for (const id of SPELL_IDS) {
+        if (id === "freeze" && !allowFreeze) continue;
+        player.spells[id] += 1;
+      }
       broadcastState(io, s.room);
       reply(cb, { ok: true });
     });
@@ -595,10 +721,11 @@ export function registerHandlers(io: Server): void {
       }
 
       if (spell === "reroll") {
-        // Swap the current case for a fresh roll. Only meaningful when the
-        // player has already opened one this turn.
+        // Swap the current case for a fresh roll. Check per-player
+        // `caseOpenedRound` instead of `room.liveCase.playerId`, so another
+        // player opening a case later does not break this player's REROLL.
         if (!s.room.settings.caseEnabled) return reply(cb, { ok: false, reason: "rejected" });
-        if (!s.room.liveCase || s.room.liveCase.playerId !== player.id) {
+        if (player.caseOpenedRound !== roundTurnKey(s.room)) {
           return reply(cb, { ok: false, reason: "rejected" });
         }
         let targetLat: number;
@@ -617,10 +744,13 @@ export function registerHandlers(io: Server): void {
           targetLng = targetPlayer.hiding.lng;
         }
         const mode = s.room.settings.caseOddsMode || "better_odds";
+        const activeCount = connectedPlayers(s.room).length;
+        const allowFreeze = isServerPicked(s.room) ? activeCount >= 2 : activeCount >= 3;
         const hintData = spinClassicCase(mode, targetLat, targetLng, {
           enabledTiers: s.room.settings.caseTiers,
           pity: player.casePity,
           lastItem: player.lastCaseItem,
+          allowFreeze,
         });
         player.spells.reroll -= 1;
         player.casePity = hintData.tierKey === "MIL_SPEC" ? player.casePity + 1 : 0;
@@ -632,6 +762,7 @@ export function registerHandlers(io: Server): void {
           emoji: player.emoji,
           hint: hintData,
         };
+        s.room.openedCases = { ...(s.room.openedCases ?? {}), [player.id]: hintData };
         broadcastState(io, s.room);
         // The replacement hint goes back in the ack so the opener can swap the
         // case card it is showing; the broadcast only reaches the watchers.
@@ -639,6 +770,47 @@ export function registerHandlers(io: Server): void {
           (cb as (res: { ok: boolean; hint?: unknown }) => void)({
             ok: true,
             hint: hintData,
+          });
+        }
+        return;
+      }
+
+      // Map spell: evaluate server-side when click coordinates are supplied so
+      // real target coordinates never need to be sent over the network.
+      let targetCoords: LatLng | null = null;
+      if (isServerPicked(s.room)) {
+        const target = s.room.targets[s.room.currentRound];
+        if (target) targetCoords = { lat: target.lat, lng: target.lng };
+      } else {
+        const targetId = s.room.order[s.room.currentRound] ?? "";
+        if (targetId === player.id) {
+          return reply(cb, { ok: false, reason: "rejected" });
+        }
+        const targetPlayer = findPlayer(s.room, targetId);
+        if (targetPlayer?.hiding) {
+          targetCoords = {
+            lat: targetPlayer.hiding.lat,
+            lng: targetPlayer.hiding.lng,
+          };
+        }
+      }
+      if (!targetCoords) return reply(cb, { ok: false, reason: "rejected" });
+
+      if (parsed.at) {
+        const effect = evaluateMapSpell(
+          spell,
+          parsed.at,
+          targetCoords,
+          s.room.settings,
+          parsed.radiusMeters,
+        );
+        if (!effect) return reply(cb, { ok: false, reason: "rejected" });
+        player.spells[spell] -= 1;
+        broadcastState(io, s.room);
+        if (typeof cb === "function") {
+          (cb as (res: { ok: boolean; effect?: unknown }) => void)({
+            ok: true,
+            effect,
           });
         }
         return;
@@ -731,12 +903,10 @@ export function registerHandlers(io: Server): void {
       // connectedPlayers() already excludes spectators, so a late joiner who is
       // still watching cannot make the room look ready to start.
       const active = connectedPlayers(s.room).length;
-      const seated = s.room.players.filter((p) => !p.spectator).length;
       if (
         !isGameMaster(s.room, s.playerId) ||
         s.room.phase !== "lobby" ||
-        active < 1 ||
-        (seated >= 2 && active < 2)
+        active < 1
       ) {
         return reply(cb, { ok: false, reason: "rejected" });
       }
@@ -943,6 +1113,7 @@ export function registerHandlers(io: Server): void {
       if (!isGameMaster(s.room, s.playerId) || !returnToLobby(s.room)) {
         return reply(cb, { ok: false, reason: "rejected" });
       }
+      clearDisconnectGrace(s.room.code);
       broadcastState(io, s.room);
       reply(cb, { ok: true });
     });
@@ -956,6 +1127,7 @@ export function registerHandlers(io: Server): void {
         return reply(cb, { ok: false, reason: "rejected" });
       }
       if (!rematch(s.room)) return reply(cb, { ok: false, reason: "rejected" });
+      clearDisconnectGrace(s.room.code);
       broadcastState(io, s.room);
       reply(cb, { ok: true });
     });
@@ -982,6 +1154,12 @@ export function registerHandlers(io: Server): void {
       // Kick succeeded: drop the seat and tell the removed player's socket.
       const target = findPlayer(s.room, targetId);
       const targetSocketId = target?.socketId ?? null;
+      if (target?.playerKey) {
+        if (!s.room.kickedPlayerKeys) s.room.kickedPlayerKeys = [];
+        if (!s.room.kickedPlayerKeys.includes(target.playerKey)) {
+          s.room.kickedPlayerKeys.push(target.playerKey);
+        }
+      }
       clearKickVotes(s.room, targetId);
       const wasGameMaster = isGameMaster(s.room, targetId);
       const res = removePlayer(s.room, targetId);
@@ -992,6 +1170,7 @@ export function registerHandlers(io: Server): void {
       if (!res.removed) return reply(cb, { ok: false, reason: "rejected" });
 
       if (s.room.players.length === 0) {
+        clearDisconnectGrace(s.room.code);
         releaseRoomCredit(io, s.room.code);
         deleteRoom(s.room.code);
         return reply(cb, { ok: true });
@@ -1000,7 +1179,7 @@ export function registerHandlers(io: Server): void {
 
       const active = connectedPlayers(s.room).length;
       const inProgress = s.room.phase !== "lobby" && s.room.phase !== "finished";
-      if (inProgress && active < 2) {
+      if (inProgress && active < minActiveSeats(s.room)) {
         closeRoom(io, s.room);
         return reply(cb, { ok: true });
       }
@@ -1056,6 +1235,7 @@ export function registerHandlers(io: Server): void {
       unbindSocket(socket.id);
 
       if (s.room.players.length === 0) {
+        clearDisconnectGrace(s.room.code);
         releaseRoomCredit(io, s.room.code);
         deleteRoom(s.room.code);
         return reply(cb, { ok: true });
@@ -1069,13 +1249,19 @@ export function registerHandlers(io: Server): void {
       const active = connectedPlayers(s.room).length;
       const inProgress = s.room.phase !== "lobby" && s.room.phase !== "finished";
 
-      if (inProgress && active < 2) {
+      if (inProgress && active < minActiveSeats(s.room)) {
         closeRoom(io, s.room);
         return reply(cb, { ok: true });
       }
 
       advanceAfterDeparture(io, s.room, res.wasCurrentTarget);
       reply(cb, { ok: true });
+    });
+
+    socket.on("chat:history:get", function () {
+      const s = seat(socket);
+      if (!s || !s.room.settings.textChat) return;
+      socket.emit("chat:history", getChatHistory(s.room.code));
     });
 
     socket.on("chat:send", function (payload: { text: string }) {
@@ -1153,9 +1339,26 @@ export function registerHandlers(io: Server): void {
         // continue: hiding needs two hiders and finding needs a guesser plus a
         // target. Close it the same way game:leave does, instead of leaving the
         // remaining player stuck on a phase that will never advance.
+        const minActive = minActiveSeats(room);
         const stillConnected = connectedPlayers(room).length;
-        if (room.phase !== "lobby" && room.phase !== "finished" && stillConnected < 2) {
-          closeRoom(io, room);
+        if (room.phase !== "lobby" && room.phase !== "finished" && stillConnected < minActive) {
+          broadcastState(io, room);
+          clearDisconnectGrace(room.code);
+          const codeKey = room.code.toLowerCase();
+          const timer = setTimeout(function () {
+            disconnectGraceTimers.delete(codeKey);
+            const live = getRoom(room.code);
+            if (!live) return;
+            if (
+              live.phase !== "lobby" &&
+              live.phase !== "finished" &&
+              connectedPlayers(live).length < minActiveSeats(live)
+            ) {
+              closeRoom(io, live);
+            }
+          }, RECONNECT_GRACE_MS);
+          timer.unref?.();
+          disconnectGraceTimers.set(codeKey, timer);
           return;
         }
 

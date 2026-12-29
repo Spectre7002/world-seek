@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { LogOut, Menu, SkipForward, UserX, X } from "lucide-react";
 import type { PublicPlayer } from "@/shared/types";
 import { emojiUrl } from "@/shared/emojis";
 import SfxControl from "./SfxControl";
@@ -9,30 +10,23 @@ import { useDialog } from "@/lib/useDialog";
 
 interface Props {
   isGameMaster: boolean;
+  isSpectator?: boolean;
   onLeave: () => void;
   onClose: () => void;
-  /** Host only: skip the current phase (hiding / finding) immediately. */
   onForceAdvance?: () => void;
-  /** True while a phase can actually be skipped. */
   canForceAdvance?: boolean;
-  /** Everyone in the room, for the vote-kick list. */
   players?: PublicPlayer[];
   youId?: string;
-  /** Vote counts per target player id. */
   kickVotes?: Record<string, number>;
-  /** Votes needed to remove a player right now. */
   kickVotesNeeded?: number;
+  kickThresholds?: Record<string, number>;
+  yourKickVotes?: string[];
   onVoteKick?: (targetId: string) => void;
 }
 
-/**
- * Top-right menu button. Tapping it opens a small panel that tucks away the
- * exit/leave action (previously a loose button in the bottom-left corner). The
- * host closes the game for everyone; everyone else just leaves. Either way a
- * confirmation dialog guards against accidental taps before anything happens.
- */
 export default function GameMenu({
   isGameMaster,
+  isSpectator,
   onLeave,
   onClose,
   onForceAdvance,
@@ -41,40 +35,42 @@ export default function GameMenu({
   youId,
   kickVotes,
   kickVotesNeeded,
+  kickThresholds,
+  yourKickVotes,
   onVoteKick,
 }: Props) {
   const { t } = useLanguage();
   const [open, setOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [kicking, setKicking] = useState(false);
-  // Escape/close + focus trap for the two dialogs (they are conditionally
-  // mounted, so the hook is told when each is actually open).
+
   const kickingRef = useDialog<HTMLDivElement>(() => setKicking(false), kicking);
   const confirmingRef = useDialog<HTMLDivElement>(() => setConfirming(false), confirming);
 
-  // The host cannot be voted out (the server refuses it too), and you cannot
-  // vote for yourself.
   const kickable = (players ?? []).filter(
-    (p) => p.id !== youId && p.connected && !p.isGameMaster,
+    (p) => p.id !== youId && !p.isGameMaster,
   );
-  const canKick = Boolean(onVoteKick) && kickable.length > 0;
+  const canKick = !isSpectator && Boolean(onVoteKick) && kickable.length > 0;
 
   return (
     <>
-      {/* Transparent scrim so a tap anywhere outside the panel closes it without
-          dimming the game behind it. */}
       {open && (
         <div className="game-menu-scrim" onClick={() => setOpen(false)} />
       )}
 
       <div className="game-menu">
         <button
+          type="button"
           className="secondary game-menu-button"
           onClick={() => setOpen((o) => !o)}
           aria-label={t("Menu")}
           aria-expanded={open}
         >
-          ☰
+          {open ? (
+            <X size={18} strokeWidth={1.5} aria-hidden="true" />
+          ) : (
+            <Menu size={18} strokeWidth={1.5} aria-hidden="true" />
+          )}
         </button>
 
         {open && (
@@ -84,34 +80,40 @@ export default function GameMenu({
             </div>
             {isGameMaster && canForceAdvance && onForceAdvance && (
               <button
+                type="button"
                 className="ghost game-menu-item"
                 onClick={() => {
                   setOpen(false);
                   onForceAdvance();
                 }}
               >
-                {t("Skip phase")}
+                <SkipForward size={16} strokeWidth={1.5} aria-hidden="true" />
+                <span>{t("Skip phase")}</span>
               </button>
             )}
             {canKick && (
               <button
+                type="button"
                 className="ghost game-menu-item"
                 onClick={() => {
                   setOpen(false);
                   setKicking(true);
                 }}
               >
-                {t("Vote to kick")}
+                <UserX size={16} strokeWidth={1.5} aria-hidden="true" />
+                <span>{t("Vote to kick")}</span>
               </button>
             )}
             <button
-              className="ghost game-menu-item"
+              type="button"
+              className="ghost game-menu-item game-menu-item--danger"
               onClick={() => {
                 setOpen(false);
                 setConfirming(true);
               }}
             >
-              {isGameMaster ? t("Close game") : t("Exit game")}
+              <LogOut size={16} strokeWidth={1.5} aria-hidden="true" />
+              <span>{isGameMaster ? t("Close game") : t("Exit game")}</span>
             </button>
           </div>
         )}
@@ -125,26 +127,28 @@ export default function GameMenu({
             aria-modal="true"
             aria-label={t("Vote to kick")}
             className="modal stack"
-            style={{ width: 520, gap: 16 }}
+            style={{ width: "min(480px, 100%)" }}
             onClick={(e) => e.stopPropagation()}
           >
             <button
+              type="button"
               className="ghost modal-x"
               onClick={() => setKicking(false)}
               aria-label={t("Cancel")}
             >
-              ✕
+              <X size={16} strokeWidth={1.5} aria-hidden="true" />
             </button>
-            <h2 className="title" style={{ fontSize: 22 }}>
+            <h2 className="title" style={{ fontSize: 20 }}>
               {t("Vote to kick")}
             </h2>
-            <p className="muted" style={{ margin: 0, fontSize: 14 }}>
+            <p className="muted" style={{ margin: 0 }}>
               {t("A player is removed once enough votes are in. The host's vote counts double.")}
             </p>
             <div className="stack" style={{ gap: 8 }}>
               {kickable.map((p) => {
                 const votes = kickVotes?.[p.id] ?? 0;
-                const needed = kickVotesNeeded ?? 0;
+                const needed = kickThresholds?.[p.id] ?? kickVotesNeeded ?? 0;
+                const alreadyVoted = Boolean(yourKickVotes?.includes(p.id));
                 return (
                   <div key={p.id} className="player-row">
                     <div className="row" style={{ gap: 8 }}>
@@ -152,7 +156,7 @@ export default function GameMenu({
                         <img className="emoji-img" src={emojiUrl(p.emoji)} alt="" />
                       </span>
                       <strong>{p.name}</strong>
-                      {votes > 0 && (
+                      {votes > 0 && needed > 0 && (
                         <span className="badge">
                           {votes}/{needed}
                         </span>
@@ -161,16 +165,21 @@ export default function GameMenu({
                     <button
                       type="button"
                       className="secondary"
+                      disabled={alreadyVoted}
                       onClick={() => onVoteKick?.(p.id)}
                     >
-                      {t("Vote")}
+                      {alreadyVoted ? t("Voted") : t("Vote")}
                     </button>
                   </div>
                 );
               })}
             </div>
             <div className="row" style={{ justifyContent: "flex-end" }}>
-              <button className="secondary" onClick={() => setKicking(false)}>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => setKicking(false)}
+              >
                 {t("Done")}
               </button>
             </div>
@@ -186,17 +195,18 @@ export default function GameMenu({
             aria-modal="true"
             aria-label={isGameMaster ? t("Close game?") : t("Exit game?")}
             className="modal stack"
-            style={{ width: 600, gap: 18 }}
+            style={{ width: "min(460px, 100%)" }}
             onClick={(e) => e.stopPropagation()}
           >
             <button
+              type="button"
               className="ghost modal-x"
               onClick={() => setConfirming(false)}
               aria-label={t("Cancel")}
             >
-              ✕
+              <X size={16} strokeWidth={1.5} aria-hidden="true" />
             </button>
-            <h2 className="title" style={{ fontSize: 24 }}>
+            <h2 className="title" style={{ fontSize: 20 }}>
               {isGameMaster ? t("Close game?") : t("Exit game?")}
             </h2>
             <p className="muted" style={{ margin: 0 }}>
@@ -204,15 +214,21 @@ export default function GameMenu({
                 ? t("This ends the game for everyone and sends all players back to the home page.")
                 : t("You'll go back to the home page. The other players keep playing.")}
             </p>
-            <div className="row" style={{ gap: 10, alignItems: "stretch" }}>
+            <div className="row" style={{ gap: 8 }}>
               <button
+                type="button"
                 className="secondary"
                 style={{ flex: 1 }}
                 onClick={() => setConfirming(false)}
               >
                 {t("Cancel")}
               </button>
-              <button style={{ flex: 1 }} onClick={isGameMaster ? onClose : onLeave}>
+              <button
+                type="button"
+                className="danger-btn"
+                style={{ flex: 1 }}
+                onClick={isGameMaster ? onClose : onLeave}
+              >
                 {isGameMaster ? t("Close game for everyone") : t("Exit game")}
               </button>
             </div>

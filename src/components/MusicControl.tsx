@@ -24,7 +24,7 @@ export default function MusicControl() {
   return (
     <div className="stack music-settings" style={{ gap: 8 }}>
       <label className="chat-toggle-row">
-        <span className="eyebrow">{t("Background music")}</span>
+        <span className="setting-label">{t("Background music")}</span>
         <button
           type="button"
           className={`toggle-btn${settings.enabled ? " toggle-btn--on" : ""}`}
@@ -47,7 +47,9 @@ export default function MusicControl() {
         }
         aria-label={t("Background music volume")}
       />
-      <span className="muted music-hint">{t("Add your MP3 at public/music/background.mp3 (3–10 MB recommended).")}</span>
+      <span className="muted music-hint">
+        {t("Add your MP3 at public/music/background.mp3 (3–10 MB recommended).")}
+      </span>
     </div>
   );
 }

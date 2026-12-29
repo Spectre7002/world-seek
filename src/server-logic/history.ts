@@ -1,12 +1,13 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
-import type {
-  GameMode,
-  GameRecord,
-  GameRecordPlayer,
-  LeaderboardEntry,
-  PlayerStats,
-  Room,
+import { dirname, join } from "node:path";
+import {
+  DEFAULT_SETTINGS,
+  type GameMode,
+  type GameRecord,
+  type GameRecordPlayer,
+  type LeaderboardEntry,
+  type PlayerStats,
+  type Room,
 } from "../shared/types";
 import {
   CONTINENT_CODES,
@@ -29,7 +30,11 @@ import {
 // every boot.
 // ---------------------------------------------------------------------------
 
-const HISTORY_PATH = process.env.HISTORY_STATE_PATH || "/data/history.json";
+const HISTORY_PATH =
+  process.env.HISTORY_STATE_PATH ||
+  (process.env.NODE_ENV === "production"
+    ? "/data/history.json"
+    : join(process.cwd(), "data", "history.json"));
 
 /** Keep the most recent N games. Older ones are dropped on write. */
 const MAX_GAMES = 2000;
@@ -152,17 +157,39 @@ function rankPlayers(room: Room): GameRecordPlayer[] {
     return b.totalScore - a.totalScore;
   });
 
-  for (let i = 0; i < rows.length; i++) rows[i].rank = i + 1;
+  for (let i = 0; i < rows.length; i++) {
+    if (i > 0) {
+      const prev = rows[i - 1];
+      const curr = rows[i];
+      const tied = hp
+        ? curr.hp === prev.hp &&
+          curr.guessMultiplier === prev.guessMultiplier &&
+          curr.totalScore === prev.totalScore
+        : curr.totalScore === prev.totalScore;
+      rows[i].rank = tied ? prev.rank : i + 1;
+    } else {
+      rows[i].rank = 1;
+    }
+  }
   return rows;
 }
 
 /**
  * Persist a finished game. Returns the record, or null when the room has
- * already been recorded (or has no seated players). Idempotent: the caller can
- * invoke it from any transition that ends a game.
+ * already been recorded (or has no seated players, or used cheats / inflated
+ * scoring rules). Idempotent: the caller can invoke it from any transition
+ * that ends a game.
  */
 export function recordFinishedGame(room: Room): GameRecord | null {
   if (room.historyRecorded) return null;
+  if (
+    room.settings.cheatsEnabled ||
+    room.settings.maxPoints > DEFAULT_SETTINGS.maxPoints ||
+    room.settings.scoreScaleKm > DEFAULT_SETTINGS.scoreScaleKm
+  ) {
+    room.historyRecorded = true;
+    return null;
+  }
   const players = rankPlayers(room);
   if (players.length === 0) return null;
 
@@ -213,7 +240,9 @@ function emptyStats(playerKey: string): PlayerStats {
  * instead.
  */
 function isWin(record: GameRecord, player: GameRecordPlayer): boolean {
-  return record.mode !== "solo" && player.rank === 1;
+  if (record.mode === "solo" || player.rank !== 1) return false;
+  if (record.mode !== "hp" && player.totalScore <= 0) return false;
+  return true;
 }
 
 function continentOf(mapId: string): string | null {
